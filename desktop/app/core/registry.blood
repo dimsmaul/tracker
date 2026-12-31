@@ -1,0 +1,67 @@
+namespace tracker.core
+
+@derive(std.Json)
+pub struct ConfigAccount {
+    tool: str
+    account: str
+    registered_at: str
+}
+
+@derive(std.Json)
+pub struct Config {
+    accounts: Vec<ConfigAccount>
+    user: Option<str>
+}
+
+pub struct Registration {
+    tool: str
+    account: str
+    registered_at: i64
+}
+
+pub struct Registry {
+    entries: Vec<Registration>
+    fetched_at: Option<i64>
+    user: Option<str>
+}
+
+pub fn Registry.new() -> Registry {
+    Registry { entries: [], fetched_at: .None, user: .None }
+}
+
+pub fn normalize_account(text: str) -> Option<str> {
+    let a = std.text.ascii_lower_str(text.trim())
+    if a.is_empty() || a.len() > 254u64 { .None } else { .Some(a) }
+}
+
+pub fn Registry.load(mut r: Registry, body: str, now: i64) -> bool {
+    let config = std.json.decode<Config>(body) catch { _ => return false }
+    let entries = Vec.new<Registration>()
+    for a in config.accounts {
+        let .Some(account) = normalize_account(a.account) else { continue }
+        let .Some(at) = parse_ms(a.registered_at) else { continue }
+        entries.push(Registration { tool: a.tool.clone(), account: account.clone(), registered_at: at })
+    }
+    r.entries = entries
+    r.fetched_at = .Some(now)
+    r.user = config.user.clone()
+    true
+}
+
+pub fn Registry.expired(r: Registry, now: i64) -> bool {
+    let .Some(fetched) = r.fetched_at else { return true }
+    now - fetched >= 86400000
+}
+
+pub fn Registry.since(r: Registry, tool: str, account: str, now: i64) -> Option<i64> {
+    if r.expired(now) {
+        return .None
+    }
+    let wanted = normalize_account(account)?
+    for e in r.entries {
+        if e.tool == tool && e.account == wanted {
+            return .Some(e.registered_at)
+        }
+    }
+    .None
+}

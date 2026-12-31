@@ -1,0 +1,200 @@
+namespace tracker.background
+
+pub const ROUTE_LOGS: u32 = 1
+pub const ROUTE_METRICS: u32 = 2
+pub const ROUTE_STATUS: u32 = 3
+pub const ROUTE_SENT: u32 = 4
+pub const ROUTE_TRACES: u32 = 5
+pub const ROUTE_USAGE: u32 = 6
+pub const MAX_TELEMETRY_BYTES: u64 = 8388608
+
+pub enum Caller {
+    Nobody,
+    Desktop,
+    Telemetry { tool: str, dir: str },
+}
+
+@derive(std.Json)
+pub struct ProfileStatus {
+    tool: str
+    dir: str
+    last_telemetry_at: Option<str>
+}
+
+@derive(std.Json)
+pub struct LocalStatus {
+    state: str
+    user: Option<str>
+    last_sent_at: Option<str>
+    queued: u64
+    sent_today: u64
+    discarded: u64
+    config_refreshed_at: Option<str>
+    accounts: Vec<tracker.core.AccountRef>
+    profiles: Vec<ProfileStatus>
+}
+
+pub struct State {
+    core: tracker.core.Collector
+    desktop_token: str
+    profiles: Vec<tracker.setup.Profile>
+    offset_ms: i64
+    key_rejected: bool
+    cloud_down: bool
+}
+
+pub fn State.new(desktop_token: str, profiles: Vec<tracker.setup.Profile>, offset_ms: i64) -> State {
+    State {
+        core: tracker.core.Collector.new(),
+        desktop_token: desktop_token.clone(),
+        profiles: profiles.clone(),
+        offset_ms,
+        key_rejected: false,
+        cloud_down: false,
+    }
+}
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1000000
+}
+
+pub fn caller(route: u32, token: str, desktop_token: str, profiles: [tracker.setup.Profile]) -> Caller {
+    if token.is_empty() { return .Nobody }
+    if route == ROUTE_STATUS || route == ROUTE_SENT || route == ROUTE_USAGE {
+        if token == desktop_token { return .Desktop }
+        return .Nobody
+    }
+    if route == ROUTE_LOGS || route == ROUTE_METRICS || route == ROUTE_TRACES {
+        for p in profiles {
+            if p.token == token {
+                return .Telemetry { tool: p.tool.clone(), dir: p.dir.clone() }
+            }
+        }
+    }
+    .Nobody
+}
+
+pub fn state_name(key_rejected: bool, config_expired: bool, cloud_down: bool) -> str {
+    if key_rejected {
+        "key_rejected"
+    } else if config_expired {
+        "config_expired"
+    } else if cloud_down {
+        "cloud_unreachable"
+    } else {
+        "running"
+    }
+}
+
+pub fn day_start(now: i64, offset_ms: i64) -> i64 {
+    ((now + offset_ms) / 86400000) * 86400000 - offset_ms
+}
+
+fn local_status(s: State, now: i64) -> LocalStatus needs { sql.Db } fails { sql.Error } {
+    let core = tracker.core.Collector.status(s.core, now)
+    let counts = tracker.core.store_counts(day_start(now, s.offset_ms))?
+    let profiles = Vec.new<ProfileStatus>()
+    for p in s.profiles {
+        profiles.push(ProfileStatus {
+            tool: p.tool.clone(),
+            dir: p.dir.clone(),
+            last_telemetry_at: tracker.core.Collector.last_telemetry_at(s.core, p.tool, p.dir),
+        })
+    }
+    LocalStatus {
+        state: state_name(s.key_rejected, core.config_expired, s.cloud_down),
+        user: core.user.clone(),
+        last_sent_at: counts.last_sent_at.clone(),
+        queued: counts.queued,
+        sent_today: counts.sent_today,
+        discarded: core.discarded,
+        config_refreshed_at: core.config_refreshed_at.clone(),
+        accounts: core.accounts.clone(),
+        profiles,
+    }
+}
+
+fn ingest(mut s: State, route: u32, tool: str, dir: str, body: str, now: i64) {
+    if s.key_rejected { return }
+    if route == ROUTE_LOGS {
+        tracker.core.Collector.logs(mut s.core, tool, dir, body, now)
+    } else {
+        tracker.core.Collector.metrics(mut s.core, tool, dir, body, now)
+    }
+}
+
+fn query_value(query: str, key: str) -> str {
+    std.url.query_param(query, key) catch { _ => "" }
+}
+
+fn answer(state: std.sync.Shared<std.sync.Mutex<State>>, req: http.Request) -> http.Response needs { sql.Db, std.sys.Clock } {
+    let route = req.route_id()
+    let token = req.header("x-tracker-token") ?? ""
+    let who = std.sync.Shared.with_mutex(state) { s => caller(route, token, s.desktop_token, s.profiles) }
+    match who {
+        .Nobody => {
+            if route >= ROUTE_LOGS && route <= ROUTE_USAGE {
+                http.Response.text(401, "unauthorized")
+            } else {
+                http.Response.text(404, "not found")
+            }
+        }
+        .Telemetry { tool, dir } => {
+            if route == ROUTE_TRACES { return http.Response.text(200, "{}") }
+            let body = std.text.from_utf8_slice(req.body_bytes()) catch { std.Malformed { .. } => return http.Response.text(400, "bad body") }
+            let now = now_ms()
+            std.sync.Shared.with_mutex(state) { s => ingest(mut s, route, tool, dir, body, now) }
+            http.Response.text(200, "{}")
+        }
+        .Desktop => {
+            if route == ROUTE_STATUS {
+                let now = now_ms()
+                let status = try {
+                    std.sync.Shared.with_mutex(state) { s => local_status(s, now)? }
+                } catch { _ => return http.Response.text(500, "database error") }
+                http.Response.json(200, status)
+            } else if route == ROUTE_USAGE {
+                let now = now_ms()
+                let usage = try {
+                    std.sync.Shared.with_mutex(state) { _ => tracker.core.store_usage(now)? }
+                } catch { _ => return http.Response.text(500, "database error") }
+                http.Response.json(200, usage)
+            } else {
+                let query = std.text.from_utf8_slice(req.query()) catch { std.Malformed { .. } => return http.Response.text(400, "bad query") }
+                let limit = std.num.parse_u64(query_value(query, "limit")) ?? 100
+                let before: Option<i64> = .None
+                let cursor = std.num.parse_i64(query_value(query, "before")) ?? -1
+                if cursor >= 0 {
+                    before = .Some(cursor)
+                }
+                let page = try {
+                    std.sync.Shared.with_mutex(state) { _ => tracker.core.store_sent(limit, before)? }
+                } catch { _ => return http.Response.text(500, "database error") }
+                http.Response.json(200, page)
+            }
+        }
+    }
+}
+
+pub layer Api(move state: std.sync.Shared<std.sync.Mutex<State>>): http.App needs { sql.Db, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/v1/logs", ROUTE_LOGS)?
+        b.add(.Post, "/v1/metrics", ROUTE_METRICS)?
+        b.add(.Post, "/v1/traces", ROUTE_TRACES)?
+        b.add(.Get, "/local/status", ROUTE_STATUS)?
+        b.add(.Get, "/local/sent", ROUTE_SENT)?
+        b.add(.Get, "/local/usage", ROUTE_USAGE)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        answer(state, req)
+    }
+}
+
+pub fn run_server(listener: std.os.Fd, move state: std.sync.Shared<std.sync.Mutex<State>>) needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    provide { Api(move state) } {
+        let options = http.ServeOptions { config: http.Config { max_body: MAX_TELEMETRY_BYTES } }
+        http.serve_on(listener, options, { _ => .Continue }) catch {
+            _ => std.sys.Stdio.eprintln("local server stopped")
+        }
+    }
+}

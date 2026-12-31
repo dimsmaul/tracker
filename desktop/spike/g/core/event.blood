@@ -1,0 +1,23 @@
+namespace g.core
+
+@derive(std.Json)
+pub struct Attr {
+    pub key: str
+    pub value: str
+}
+
+@derive(std.Json)
+pub struct Event {
+    pub user: str
+    pub tokens: Option<u64>
+    pub attributes: Vec<Attr> = []
+}
+
+pub fn attr(e: Event, key: str) -> Option<str> {
+    for a in e.attributes {
+        if a.key == key {
+            return .Some(a.value.clone())
+        }
+    }
+    .None
+}

@@ -1,0 +1,37 @@
+namespace tracker.core
+
+pub fn decode_logs(tool: Tool, profile: str, body: str) -> Vec<Record> {
+    let out = Vec.new<Record>()
+    let root = std.json.Value.parse(body) catch { _ => return out }
+    let .Some(resources) = root.get_view("resourceLogs") else { return out }
+    for i in 0..resources.len() {
+        let .Some(resource) = resources.at_view(i) else { continue }
+        let version = resource_version(resource)
+        let .Some(scopes) = resource.get_view("scopeLogs") else { continue }
+        for j in 0..scopes.len() {
+            let .Some(scope) = scopes.at_view(j) else { continue }
+            let .Some(logs) = scope.get_view("logRecords") else { continue }
+            for k in 0..logs.len() {
+                let .Some(log) = logs.at_view(k) else { continue }
+                let attrs = attributes(log)
+                let record = match tool {
+                    .ClaudeCode => claude_record(profile, version, attrs)
+                    .Codex => codex_record(profile, attrs, field(log, "traceId"))
+                }
+                let .Some(found) = record else { continue }
+                out.push(found.clone())
+            }
+        }
+    }
+    out
+}
+
+pub fn resource_version(resource: std.json.Value) -> Option<str> {
+    let r = resource.get_view("resource")?
+    text_of(attributes(r), "service.version")
+}
+
+pub fn account_of(attrs: Map<str, str>) -> Option<str> {
+    let email = attrs.lookup("user.email")?
+    normalize_account(email)
+}

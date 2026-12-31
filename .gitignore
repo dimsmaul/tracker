@@ -1,0 +1,14 @@
+.DS_Store
+.cache/
+.toolchain/
+.run/
+node_modules/
+target/
+dist/
+desktop/spike/h/run/
+*.db
+*.db-shm
+*.db-wal
+*.log
+.env
+.env.*

@@ -1,0 +1,213 @@
+namespace tracker.background
+
+@derive(std.Json)
+priv struct FakeEvent {
+    id: str
+}
+
+@derive(std.Json)
+priv struct FakeBatch {
+    events: Vec<FakeEvent>
+}
+
+priv layer FakeCloud: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/v1/events", 1)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if (req.header("authorization") ?? "") != "Bearer good" {
+            return http.Response.text(401, "unauthorized")
+        }
+        let body = std.text.from_utf8_slice(req.body_bytes()) catch { std.Malformed { .. } => return http.Response.text(400, "bad") }
+        if body.contains("poison") { return http.Response.text(400, "bad") }
+        let batch = std.json.decode<FakeBatch>(body) catch { _ => return http.Response.text(400, "bad") }
+        let results = Vec.new<SendResult>()
+        for e in batch.events {
+            results.push(SendResult { id: e.id.clone(), status: "accepted" })
+        }
+        http.Response.json(200, SendReply { results })
+    }
+}
+
+priv fn serve_fake(listener: std.os.Fd, stop: std.sync.Atomic<bool>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    provide { FakeCloud } {
+        let options = http.ServeOptions { tick_ms: .Some(10) }
+        http.serve_on(listener, options, { _ => if stop.load(std.sync.Ordering.SeqCst) { http.TickAction.Stop } else { http.TickAction.Continue } }) catch { _ => {} }
+    }
+}
+
+priv fn send_to_fake(state: std.sync.Shared<std.sync.Mutex<State>>, key: str) -> SendOutcome needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener: std.os.Fd = http.listen_on(http.LOOPBACK, 0)?
+    defer std.sys.Net.close_quiet(move listener)
+    let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+    let stop = std.sync.Atomic.new(false)
+    let outcome = SendOutcome.Idle
+    scope {
+        let server = fork { serve_fake(listener, stop) }
+        outcome = send_once(state, url, key)
+        stop.store(true, std.sync.Ordering.SeqCst)
+        let _ = server.join()
+    }
+    outcome
+}
+
+priv fn new_state(loaded_at: Option<i64>) -> std.sync.Shared<std.sync.Mutex<State>> needs { sql.Db } fails { sql.Error } {
+    tracker.core.store_init()?
+    let s = State.new("desk", [], 0)
+    if loaded_at is .Some(at) {
+        let _ = tracker.core.Collector.load_config(mut s.core, r#"{"user":"Rafi","accounts":[]}"#, at)?
+    }
+    std.sync.Shared.new_mutex(s)
+}
+
+priv fn queue_row(id: str, body: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO events (id, tool, account, occurred_ms, created_ms, sent_ms, status, body) VALUES (?, 'codex', 'a', 0, ?, 0, 'queued', ?)", [.Text(id.clone()), .Int(now_ms()), .Text(body.clone())])?
+}
+
+priv fn count_status(status: str) -> u64 needs { sql.Db } fails { sql.Error } {
+    let n: u64 = 0
+    for r in tracker.core.store_history()? {
+        if r.status == status {
+            n += 1
+        }
+    }
+    n
+}
+
+test "profile tokens and the desktop token do not cross" {
+    let profiles = [tracker.setup.Profile { tool: "codex", dir: "/p", token: "prof" }]
+    assert caller(ROUTE_STATUS, "prof", "desk", profiles) is .Nobody
+    assert caller(ROUTE_SENT, "prof", "desk", profiles) is .Nobody
+    assert caller(ROUTE_LOGS, "desk", "desk", profiles) is .Nobody
+    assert caller(ROUTE_METRICS, "desk", "desk", profiles) is .Nobody
+    assert caller(ROUTE_TRACES, "desk", "desk", profiles) is .Nobody
+    assert caller(ROUTE_LOGS, "", "", profiles) is .Nobody
+    assert caller(ROUTE_STATUS, "desk", "desk", profiles) is .Desktop
+    assert caller(ROUTE_LOGS, "prof", "desk", profiles) is .Telemetry { .. }
+    assert caller(ROUTE_TRACES, "prof", "desk", profiles) is .Telemetry { .. }
+}
+
+priv fn usage_status(port: u16, token: str) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    let base = http.ClientRequest.get("http://127.0.0.1:$port/local/usage")
+    let req = base.with_header("x-tracker-token", token) catch { _ => return 0u16 }
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+        match try http.Client.execute(req) {
+            .Ok(resp) => resp.status
+            .Err(e) => http.ClientError.status(e) ?? 0u16
+        }
+    }
+}
+
+test "usage is served to the desktop token only" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { sql.sqlite.Memory } {
+            provide { tls.awslc.Sys } {
+                provide { tls.awslc.Live, http.DnsLookup } {
+                    tracker.core.store_init()?
+                    let profiles: Vec<tracker.setup.Profile> = [tracker.setup.Profile { tool: "codex", dir: "/p", token: "prof" }]
+                    let state = std.sync.Shared.new_mutex(State.new("desk", profiles, 0))
+                    defer std.sync.Shared.release_mutex(move state)
+                    let listener: std.os.Fd = http.listen_on(http.LOOPBACK, 0)?
+                    defer std.sys.Net.close_quiet(move listener)
+                    let port = std.sys.Net.local_port(listener)?
+                    let desk: u16 = 0
+                    let prof: u16 = 0
+                    let none: u16 = 0
+                    scope {
+                        let server = fork { run_server(listener, std.sync.Shared.share(state)) }
+                        desk = usage_status(port, "desk")
+                        prof = usage_status(port, "prof")
+                        none = usage_status(port, "")
+                        server.cancel()
+                    }
+                    assert desk == 200u16
+                    assert prof == 401u16
+                    assert none == 401u16
+                }
+            }
+        }
+    }
+}
+
+test "retry waits grow and stop at five minutes" {
+    assert retry_wait_ms(1) == 1000
+    assert retry_wait_ms(2) == 2000
+    assert retry_wait_ms(5) == 16000
+    assert retry_wait_ms(10) == 300000
+    assert retry_wait_ms(1000) == 300000
+}
+
+test "plain http is only for this machine" {
+    assert cloud_url_allowed("https://tracker.kantor.example")
+    assert cloud_url_allowed("http://127.0.0.1:8080")
+    assert cloud_url_allowed("http://localhost/")
+    assert !cloud_url_allowed("http://tracker.kantor.example")
+    assert !cloud_url_allowed("http://127.0.0.1.evil.example")
+    assert !cloud_url_allowed("http://localhost@evil.example")
+}
+
+test "one bad event is rejected alone and the others are sent" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { sql.sqlite.Memory } {
+            provide { tls.awslc.Sys } {
+                provide { tls.awslc.Live, http.DnsLookup } {
+                    let state = new_state(.Some(now_ms()))?
+                    defer std.sync.Shared.release_mutex(move state)
+                    queue_row("a", r#"{"id":"a"}"#)?
+                    queue_row("b", r#"{"id":"b","x":"poison"}"#)?
+                    queue_row("c", r#"{"id":"c"}"#)?
+                    assert send_to_fake(state, "good")? == SendOutcome.Sent
+                    assert count_status("accepted")? == 2
+                    assert count_status("rejected")? == 1
+                }
+            }
+        }
+    }
+}
+
+test "401 keeps the queue and stops sending" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { sql.sqlite.Memory } {
+            provide { tls.awslc.Sys } {
+                provide { tls.awslc.Live, http.DnsLookup } {
+                    let state = new_state(.Some(now_ms()))?
+                    defer std.sync.Shared.release_mutex(move state)
+                    queue_row("a", r#"{"id":"a"}"#)?
+                    assert send_to_fake(state, "revoked")? == SendOutcome.Rejected
+                    assert std.sync.Shared.with_mutex(state) { s => s.key_rejected }
+                    assert send_to_fake(state, "good")? == SendOutcome.Idle
+                    assert count_status("queued")? == 1
+                }
+            }
+        }
+    }
+}
+
+test "after a restart nothing is sent before the first config" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { sql.sqlite.Memory } {
+            provide { tls.awslc.Sys } {
+                provide { tls.awslc.Live, http.DnsLookup } {
+                    let state = new_state(.None)?
+                    defer std.sync.Shared.release_mutex(move state)
+                    queue_row("a", r#"{"id":"a"}"#)?
+                    assert send_to_fake(state, "good")? == SendOutcome.Idle
+                    assert count_status("queued")? == 1
+                    assert std.sync.Shared.with_mutex(state) { s => tracker.core.Collector.status(s.core, now_ms()).config_expired }
+                }
+            }
+        }
+    }
+}
+
+test "a config older than 24 hours is expired" {
+    provide { std.sys.Host } {
+        provide { sql.sqlite.Memory } {
+            let state = new_state(.Some(0))?
+            assert std.sync.Shared.with_mutex(state) { s => tracker.core.Collector.status(s.core, 86400000).config_expired }
+            assert !std.sync.Shared.with_mutex(state) { s => tracker.core.Collector.status(s.core, 86399999).config_expired }
+            assert state_name(false, true, true) == "config_expired"
+            std.sync.Shared.release_mutex(move state)
+        }
+    }
+}

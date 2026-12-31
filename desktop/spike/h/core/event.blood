@@ -1,0 +1,143 @@
+namespace tracker.core
+
+@derive(std.Json)
+pub struct RequestBody {
+    request_id: str
+    provider: str
+    model: str
+    tokens_input: Option<u64>
+    tokens_output: Option<u64>
+    tokens_cache_read: Option<u64>
+    tokens_cache_write: Option<u64>
+    tokens_reasoning: Option<u64>
+    cost_usd_estimate: Option<f64>
+    duration_ms: Option<u64>
+    ttft_ms: Option<u64>
+    status: str
+    error: Option<str>
+    attempt: Option<u64>
+    reasoning_effort: Option<str>
+    service_tier: Option<str>
+}
+
+@derive(std.Json)
+pub struct Project {
+    name: Option<str>
+    path: Option<str>
+    repo: Option<str>
+    branch: Option<str>
+}
+
+@derive(std.Json)
+pub struct ToolEntry {
+    name: str
+    success: Option<bool>
+    duration_ms: Option<u64>
+    input: Option<str>
+    output: Option<str>
+}
+
+@derive(std.Json)
+pub struct Content {
+    prompt: Option<str>
+    response: Option<str>
+    tools: Vec<ToolEntry>
+}
+
+@derive(std.Json)
+pub struct Activity {
+    metric: str
+    value: u64
+    window_start: str
+}
+
+@derive(std.Json)
+pub struct Event {
+    id: str
+    kind: str
+    tool: str
+    tool_version: Option<str>
+    account: str
+    session_id: str
+    occurred_at: str
+    request: Option<RequestBody>
+    project: Option<Project>
+    content: Option<Content>
+    activity: Option<Activity>
+}
+
+pub fn event_id(tool: str, account: str, session_id: str, key: str) -> str {
+    let joined = "${tool}\n${account}\n${session_id}\n${key}"
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(joined)))
+}
+
+pub fn clip(text: str) -> str {
+    if text.len() <= 100000u64 {
+        return text.clone()
+    }
+    let cut = text.floor_char_boundary(100000u64)
+    text[0u64..cut].clone()
+}
+
+pub fn clean_text(text: Option<str>) -> Option<str> {
+    let t = text?
+    .Some(clip(mask(t)))
+}
+
+pub fn request_event(q: Request, move project: Option<Project>, move content: Option<Content>) -> Event {
+    let tool = q.tool.name()
+    let account = q.account.clone() ?? ""
+    let request_id = q.request_id.clone() ?? ""
+    let body = RequestBody {
+        request_id: request_id.clone(),
+        provider: q.provider.clone(),
+        model: q.model.clone(),
+        tokens_input: q.tokens_input,
+        tokens_output: q.tokens_output,
+        tokens_cache_read: q.tokens_cache_read,
+        tokens_cache_write: q.tokens_cache_write,
+        tokens_reasoning: q.tokens_reasoning,
+        cost_usd_estimate: q.cost_usd,
+        duration_ms: q.duration_ms,
+        ttft_ms: q.ttft_ms,
+        status: if q.failed { "error" } else { "ok" },
+        error: clean_text(q.error.clone()),
+        attempt: q.attempt,
+        reasoning_effort: q.reasoning_effort.clone(),
+        service_tier: q.service_tier.clone(),
+    }
+    Event {
+        id: event_id(tool, account, q.session_id, request_id),
+        kind: "request",
+        tool: tool.clone(),
+        tool_version: q.tool_version.clone(),
+        account: account.clone(),
+        session_id: q.session_id.clone(),
+        occurred_at: q.occurred_at.clone(),
+        request: .Some(body),
+        project: project,
+        content: content,
+        activity: .None,
+    }
+}
+
+pub fn activity_event(m: Metric) -> Event {
+    let tool = m.tool.name()
+    let account = m.account.clone() ?? ""
+    let window = format_ms(m.start)
+    let occurred = format_ms(m.end)
+    let key = "${m.metric}\n${window}\n${occurred}"
+    Event {
+        id: event_id(tool, account, m.session_id, key),
+        kind: "activity",
+        tool: tool.clone(),
+        tool_version: m.tool_version.clone(),
+        account: account.clone(),
+        session_id: m.session_id.clone(),
+        occurred_at: occurred.clone(),
+        request: .None,
+        project: .None,
+        content: .None,
+        activity: .Some(Activity { metric: m.metric.clone(), value: m.value, window_start: window.clone() }),
+    }
+}

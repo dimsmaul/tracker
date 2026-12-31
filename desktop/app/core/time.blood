@@ -1,0 +1,26 @@
+namespace tracker.core
+
+pub fn parse_ms(text: str) -> Option<i64> {
+    let t = std.time.parse_rfc3339(text) catch { _ => return .None }
+    .Some(t.ns / 1000000)
+}
+
+pub fn format_ms(ms: i64) -> str {
+    let d = std.time.utc(std.time.Timestamp { ns: ms * 1000000 })
+    let year = d.date.year
+    let month = pad(d.date.month.to_u64(), 2)
+    let day = pad(d.date.day.to_u64(), 2)
+    let hour = pad(d.time.hour.to_u64(), 2)
+    let minute = pad(d.time.minute.to_u64(), 2)
+    let second = pad(d.time.second.to_u64(), 2)
+    let milli = pad(d.time.nano.to_u64() / 1000000, 3)
+    "${year}-${month}-${day}T${hour}:${minute}:${second}.${milli}Z"
+}
+
+fn pad(n: u64, width: u64) -> str {
+    let s = "$n"
+    while s.len() < width {
+        s = "0${s}"
+    }
+    s
+}

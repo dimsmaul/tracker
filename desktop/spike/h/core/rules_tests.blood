@@ -1,0 +1,170 @@
+namespace tracker.core
+
+fn config(tool: str) -> str {
+    "{\"user\":\"u\",\"key_name\":\"k\",\"accounts\":[{\"tool\":\"${tool}\",\"account\":\" AI@Kantor.example \",\"registered_at\":\"1970-01-01T00:00:00Z\"}]}"
+}
+
+fn registry(tool: str) -> Registry {
+    let r = Registry.new()
+    let _ = r.load(config(tool), 0)
+    r
+}
+
+fn steady(account: str) -> Login {
+    let l = Login.new()
+    l.observe(.Some(account.clone()), 0)
+    l.observe(.Some(account.clone()), 1000000)
+    l
+}
+
+fn claude_request(model: str) -> Request {
+    Request {
+        tool: .ClaudeCode,
+        profile: "p",
+        session_id: "s",
+        at: 100000,
+        occurred_at: "1970-01-01T00:01:40.000Z",
+        model: model.clone(),
+        account: .Some("ai@kantor.example"),
+        request_id: .Some("req_1"),
+    }
+}
+
+fn codex_request() -> Request {
+    let q = claude_request("gpt-5")
+    q.tool = Tool.Codex
+    q
+}
+
+test "registry: exact pair after trim and lowercase, expiry after 24 hours" {
+    let r = registry("claude_code")
+    assert r.since("claude_code", "  ai@KANTOR.example", 1000).is_some()
+    assert r.since("claude_code", "xai@kantor.example", 1000).is_none()
+    assert r.since("codex", "ai@kantor.example", 1000).is_none()
+    assert r.since("claude_code", "ai@kantor.example", 86400000).is_none()
+}
+
+test "rule 1: registered account passes, missing or unregistered drops" {
+    let r = registry("claude_code")
+    let q = claude_request("claude-x")
+    assert decide(q, .Some(90000), .None, r, steady("ai@kantor.example"), 200000) == Verdict.Accept
+    q.account = .Some("orang@pribadi.example")
+    assert decide(q, .Some(90000), .None, r, steady("orang@pribadi.example"), 200000) == Verdict.Drop
+    q.account = .None
+    assert decide(q, .Some(90000), .None, r, steady("ai@kantor.example"), 200000) == Verdict.Drop
+}
+
+test "rule 2: account must equal the current login" {
+    let r = registry("claude_code")
+    let q = claude_request("claude-x")
+    assert decide(q, .Some(90000), .None, r, steady("ai@kantor.example"), 200000) == Verdict.Accept
+    assert decide(q, .Some(90000), .None, r, steady("lain@kantor.example"), 200000) == Verdict.Drop
+}
+
+test "rule 3: no login change from start until 5 seconds after the end" {
+    let r = registry("claude_code")
+    let q = claude_request("claude-x")
+    let calm = steady("ai@kantor.example")
+    assert decide(q, .Some(90000), .None, r, calm, 200000) == Verdict.Accept
+    let switched = Login.new()
+    switched.observe(.Some("ai@kantor.example"), 0)
+    switched.observe(.Some("orang@pribadi.example"), 95000)
+    switched.observe(.Some("ai@kantor.example"), 99000)
+    switched.observe(.Some("ai@kantor.example"), 200000)
+    assert decide(q, .Some(90000), .None, r, switched, 200000) == Verdict.Drop
+    assert decide(q, .None, .None, r, calm, 200000) == Verdict.Drop
+}
+
+test "rule 3: first sighting after start counts as a change" {
+    let r = registry("claude_code")
+    let late = Login.new()
+    late.observe(.Some("ai@kantor.example"), 95000)
+    late.observe(.Some("ai@kantor.example"), 200000)
+    assert decide(claude_request("claude-x"), .Some(90000), .None, r, late, 200000) == Verdict.Drop
+}
+
+test "hold 5 seconds, drop after 60 minutes" {
+    let r = registry("claude_code")
+    let q = claude_request("claude-x")
+    let l = steady("ai@kantor.example")
+    assert decide(q, .Some(90000), .None, r, l, 104000) == Verdict.Hold
+    assert decide(q, .Some(90000), .None, r, l, 105000) == Verdict.Accept
+    assert decide(q, .Some(90000), .None, r, l, 3700001) == Verdict.Drop
+}
+
+test "rule 4: codex needs a seen session start and no later change" {
+    let r = registry("codex")
+    let q = codex_request()
+    let l = steady("ai@kantor.example")
+    assert decide(q, .Some(90000), .Some(50000), r, l, 200000) == Verdict.Accept
+    assert decide(q, .Some(90000), .None, r, l, 200000) == Verdict.Drop
+    l.observe(.Some("orang@pribadi.example"), 1100000)
+    l.observe(.Some("ai@kantor.example"), 1200000)
+    assert decide(q, .Some(90000), .Some(50000), r, l, 1200000) == Verdict.Drop
+}
+
+test "rule 5: a request without request_id drops" {
+    let r = registry("claude_code")
+    let q = claude_request("claude-x")
+    q.failed = true
+    assert decide(q, .Some(90000), .None, r, steady("ai@kantor.example"), 200000) == Verdict.Accept
+    q.request_id = .None
+    assert decide(q, .Some(90000), .None, r, steady("ai@kantor.example"), 200000) == Verdict.Drop
+}
+
+test "rule 6: claude code model must start with claude-" {
+    let r = registry("claude_code")
+    let l = steady("ai@kantor.example")
+    assert decide(claude_request("claude-x"), .Some(90000), .None, r, l, 200000) == Verdict.Accept
+    assert decide(claude_request("glm-4.6"), .Some(90000), .None, r, l, 200000) == Verdict.Drop
+}
+
+test "activity: own account, no change within the widened window" {
+    let r = registry("claude_code")
+    let m = Metric {
+        tool: .ClaudeCode,
+        profile: "p",
+        session_id: "s",
+        metric: "active_seconds",
+        value: 3,
+        start: 90000,
+        end: 100000,
+        account: .Some("ai@kantor.example"),
+    }
+    assert decide_metric(m, r, steady("ai@kantor.example"), 200000) == Verdict.Accept
+    let l = Login.new()
+    l.observe(.Some("ai@kantor.example"), 0)
+    l.observe(.Some("ai@kantor.example"), 103000)
+    l.observe(.Some("x@pribadi.example"), 104000)
+    l.observe(.Some("ai@kantor.example"), 200000)
+    assert decide_metric(m, r, l, 200000) == Verdict.Drop
+    m.account = .Some("orang@pribadi.example")
+    assert decide_metric(m, r, steady("ai@kantor.example"), 200000) == Verdict.Drop
+}
+
+test "masking" {
+    let samples = [
+        "key sk-ant-api03-AAAAAAAAAAAAAAAA end",
+        "ghp_abcdefghijklmnopqrstuvwxyz012345",
+        "AKIAABCDEFGHIJKLMNOP",
+        "password=hunter2secret",
+        r#"{"client_secret": "hunter2secret"}"#,
+        "Authorization: Bearer hunter2secret",
+        "https://user:hunter2secret@example.com/repo.git",
+        "-----BEGIN RSA PRIVATE KEY-----\nhunter2secret\n-----END RSA PRIVATE KEY-----",
+    ]
+    for s in samples {
+        let out = mask(s)
+        assert out.contains("[masked]")
+        assert !out.contains("hunter2secret")
+        assert !out.contains("AAAAAAAAAAAAAAAA")
+        assert !out.contains("abcdefghijklmnop")
+        assert !out.contains("ABCDEFGHIJKLMNOP")
+    }
+    assert mask("read note.txt, color=blue é") == "read note.txt, color=blue é"
+}
+
+test "event id matches shasum" {
+    let id = event_id("claude_code", "ai@kantor.example", "1b47eb74-9139-4e05-95e0-1eb290fabd8f", "req_011Cia9d5sXrry2c8o5s1dFG")
+    assert id == "be3401ccf6d594898bb31b3b934e6fda36c63988a718e34c7395f071b1d949c5"
+}

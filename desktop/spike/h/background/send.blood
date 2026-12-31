@@ -1,0 +1,124 @@
+namespace tracker.background
+
+@derive(Copy, Eq, Show)
+pub enum SendOutcome {
+    Idle,
+    Sent,
+    Retry,
+    Rejected,
+}
+
+@derive(std.Json)
+pub struct SendResult {
+    id: str
+    status: str
+}
+
+@derive(std.Json)
+pub struct SendReply {
+    results: Vec<SendResult>
+}
+
+fn note_answer(mut s: State, status: u16) {
+    if status == 401 {
+        s.key_rejected = true
+    }
+    s.cloud_down = status >= 500
+}
+
+fn apply_config(mut s: State, status: u16, body: str, now: i64) needs { sql.Db } fails { sql.Error } {
+    note_answer(mut s, status)
+    if status == 401 { return }
+    if status != 200 || !(tracker.core.Collector.load_config(mut s.core, body, now)?) {
+        s.cloud_down = true
+        return
+    }
+    s.key_rejected = false
+}
+
+pub fn refresh_config(state: std.sync.Shared<std.sync.Mutex<State>>, cloud_url: str, key: str) needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.sys.Stdio } {
+    match cloud_get(cloud_url, key) {
+        .Answer { status, body } => {
+            let now = now_ms()
+            try {
+                std.sync.Shared.with_mutex(state) { s => apply_config(mut s, status, body, now)? }
+            } catch {
+                _ => std.sys.Stdio.eprintln("config not saved")
+            }
+        }
+        .Unreachable => {
+            std.sync.Shared.with_mutex(state) { s => s.cloud_down = true }
+        }
+    }
+}
+
+fn may_send(s: State, now: i64) -> bool {
+    let core = tracker.core.Collector.status(s.core, now)
+    !s.key_rejected && core.config_refreshed_at.is_some()
+}
+
+fn mark_results(results: Vec<SendResult>, now: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let marked: u64 = 0
+    for r in results {
+        if tracker.core.status_from(r.status) is .Some(status) {
+            tracker.core.store_mark(r.id, status, now)?
+            marked += 1
+        }
+    }
+    marked
+}
+
+fn send_rows(state: std.sync.Shared<std.sync.Mutex<State>>, cloud_url: str, key: str, rows: Vec<tracker.core.Stored>) -> SendOutcome needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.sys.Stdio } {
+    match cloud_post(cloud_url, key, tracker.core.request_body(rows.clone())) {
+        .Unreachable => {
+            std.sync.Shared.with_mutex(state) { s => s.cloud_down = true }
+            .Retry
+        }
+        .Answer { status, body } => {
+            std.sync.Shared.with_mutex(state) { s => note_answer(mut s, status) }
+            if status == 200 {
+                let reply = std.json.decode<SendReply>(body) catch { _ => return .Retry }
+                let now = now_ms()
+                let marked = try {
+                    std.sync.Shared.with_mutex(state) { _ => mark_results(reply.results, now)? }
+                } catch { _ => return .Retry }
+                std.sys.Stdio.eprintln("events marked=$marked")
+                if marked == 0 { .Retry } else { .Sent }
+            } else if status == 401 {
+                std.sys.Stdio.eprintln("key rejected")
+                .Rejected
+            } else if status == 400 || status == 413 {
+                if rows.len() == 1 {
+                    let id = rows[0].id.clone()
+                    let now = now_ms()
+                    try {
+                        std.sync.Shared.with_mutex(state) { _ => tracker.core.store_mark(id, tracker.core.Status.Rejected, now)? }
+                    } catch { _ => return .Retry }
+                    std.sys.Stdio.eprintln("events refused=1")
+                    .Sent
+                } else {
+                    let half = rows.len() / 2
+                    let first = send_rows(state, cloud_url, key, rows.slice(0, half))
+                    if first == SendOutcome.Sent {
+                        send_rows(state, cloud_url, key, rows.slice(half, rows.len()))
+                    } else {
+                        first
+                    }
+                }
+            } else {
+                .Retry
+            }
+        }
+    }
+}
+
+pub fn send_once(state: std.sync.Shared<std.sync.Mutex<State>>, cloud_url: str, key: str) -> SendOutcome needs { sql.Db, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.sys.Stdio } {
+    let now = now_ms()
+    let allowed = std.sync.Shared.with_mutex(state) { s => may_send(s, now) }
+    if !allowed { return .Idle }
+    let rows = try {
+        std.sync.Shared.with_mutex(state) { _ => tracker.core.store_batch()? }
+    } catch { _ => return .Idle }
+    if rows.is_empty() { return .Idle }
+    send_rows(state, cloud_url, key, rows)
+}

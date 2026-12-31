@@ -1,0 +1,91 @@
+namespace tracker.core
+
+pub fn decode_metrics(profile: str, body: str) -> Vec<Record> {
+    let out = Vec.new<Record>()
+    let root = std.json.Value.parse(body) catch { _ => return out }
+    let .Some(resources) = root.get_view("resourceMetrics") else { return out }
+    for i in 0..resources.len() {
+        let .Some(resource) = resources.at_view(i) else { continue }
+        let version = resource_version(resource)
+        let .Some(scopes) = resource.get_view("scopeMetrics") else { continue }
+        for j in 0..scopes.len() {
+            let .Some(scope) = scopes.at_view(j) else { continue }
+            let .Some(metrics) = scope.get_view("metrics") else { continue }
+            for k in 0..metrics.len() {
+                let .Some(metric) = metrics.at_view(k) else { continue }
+                let .Some(name) = field(metric, "name") else { continue }
+                let .Some(sum) = metric.get_view("sum") else { continue }
+                let .Some(temporality) = sum.get_view("aggregationTemporality") else { continue }
+                if (temporality.as_u64() ?? 0u64) != 1u64 {
+                    continue
+                }
+                let .Some(points) = sum.get_view("dataPoints") else { continue }
+                for n in 0..points.len() {
+                    let .Some(point) = points.at_view(n) else { continue }
+                    let .Some(found) = metric_point(profile, version, name, point) else { continue }
+                    out.push(.Point(found.clone()))
+                }
+            }
+        }
+    }
+    out
+}
+
+fn metric_point(profile: str, version: Option<str>, name: str, point: std.json.Value) -> Option<Metric> {
+    let attrs = attributes(point)
+    let kind = activity_name(name, text_of(attrs, "type") ?? "")?
+    let value = point_value(point)?
+    if value == 0u64 {
+        return .None
+    }
+    let session = text_of(attrs, "session.id")?
+    let start = nanos_ms(point, "startTimeUnixNano")?
+    let end = nanos_ms(point, "timeUnixNano")?
+    .Some(Metric {
+        tool: .ClaudeCode,
+        profile: profile.clone(),
+        session_id: session,
+        metric: kind,
+        value: value,
+        start: start,
+        end: end,
+        account: account_of(attrs),
+        tool_version: version.clone(),
+    })
+}
+
+fn activity_name(name: str, kind: str) -> Option<str> {
+    if name == "claude_code.active_time.total" {
+        return .Some("active_seconds")
+    }
+    if name == "claude_code.commit.count" {
+        return .Some("commits")
+    }
+    if name == "claude_code.pull_request.count" {
+        return .Some("pull_requests")
+    }
+    if name == "claude_code.lines_of_code.count" && kind == "added" {
+        return .Some("lines_added")
+    }
+    if name == "claude_code.lines_of_code.count" && kind == "removed" {
+        return .Some("lines_removed")
+    }
+    .None
+}
+
+fn point_value(point: std.json.Value) -> Option<u64> {
+    for key in ["asDouble", "asInt"] {
+        if point.get_view(key) is .Some(x) {
+            let text = if x.is_str() { x.as_str() ?? "" } else { x.encode() }
+            let n = std.num.parse_f64(text) catch { _ => return .None }
+            return if n < 0.0 { .None } else { .Some((n + 0.5).to_u64()) }
+        }
+    }
+    .None
+}
+
+fn nanos_ms(point: std.json.Value, key: str) -> Option<i64> {
+    let text = field(point, key)?
+    let n = std.num.parse_i64(text) catch { _ => return .None }
+    .Some(n / 1000000)
+}

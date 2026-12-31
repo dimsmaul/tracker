@@ -1,0 +1,100 @@
+namespace tracker.core
+
+@derive(Copy, Eq, Show)
+pub enum Tool {
+    ClaudeCode
+    Codex
+}
+
+pub fn Tool.name(t: Tool) -> str {
+    match t {
+        .ClaudeCode => "claude_code"
+        .Codex => "codex"
+    }
+}
+
+pub fn tool_from(name: str) -> Option<Tool> {
+    if name == "claude_code" {
+        return .Some(Tool.ClaudeCode)
+    }
+    if name == "codex" {
+        return .Some(Tool.Codex)
+    }
+    .None
+}
+
+pub struct Request {
+    tool: Tool
+    profile: str
+    session_id: str
+    at: i64
+    occurred_at: str
+    model: str
+    account: Option<str> = .None
+    request_id: Option<str> = .None
+    prompt_id: Option<str> = .None
+    tool_version: Option<str> = .None
+    provider: str = ""
+    tokens_input: Option<u64> = .None
+    tokens_output: Option<u64> = .None
+    tokens_cache_read: Option<u64> = .None
+    tokens_cache_write: Option<u64> = .None
+    tokens_reasoning: Option<u64> = .None
+    cost_usd: Option<f64> = .None
+    duration_ms: Option<u64> = .None
+    ttft_ms: Option<u64> = .None
+    failed: bool = false
+    error: Option<str> = .None
+    attempt: Option<u64> = .None
+    reasoning_effort: Option<str> = .None
+    service_tier: Option<str> = .None
+    query_source: Option<str> = .None
+}
+
+pub struct Prompt {
+    tool: Tool
+    profile: str
+    session_id: str
+    at: i64
+    account: Option<str> = .None
+    prompt_id: Option<str> = .None
+    trace_id: Option<str> = .None
+}
+
+pub struct SessionStart {
+    profile: str
+    session_id: str
+    at: i64
+    account: Option<str> = .None
+    provider: str = ""
+}
+
+pub struct ToolResult {
+    tool: Tool
+    profile: str
+    session_id: str
+    call_id: str
+    account: Option<str> = .None
+    success: Option<bool> = .None
+    duration_ms: Option<u64> = .None
+}
+
+pub struct Metric {
+    tool: Tool
+    profile: str
+    session_id: str
+    metric: str
+    value: u64
+    start: i64
+    end: i64
+    account: Option<str> = .None
+    tool_version: Option<str> = .None
+}
+
+pub enum Record {
+    Req(Request)
+    Ask(Prompt)
+    Start(SessionStart)
+    Used(ToolResult)
+    Point(Metric)
+}

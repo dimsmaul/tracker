@@ -1,0 +1,8 @@
+Package {
+    name: "f"
+    version: "0.1.0"
+    entry: "f.main"
+    deps: [
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+    ]
+}

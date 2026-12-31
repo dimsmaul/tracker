@@ -1,0 +1,53 @@
+namespace tracker.desktop
+
+fn channel(c: u32) -> f64 {
+    let x = c.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) }
+}
+
+fn luminance(c: u32) -> f64 {
+    0.2126 * channel((c >> 16u32) & 255u32) + 0.7152 * channel((c >> 8u32) & 255u32) + 0.0722 * channel(c & 255u32)
+}
+
+fn ratio(a: u32, b: u32) -> f64 {
+    let x = luminance(a)
+    let y = luminance(b)
+    if x > y { (x + 0.05) / (y + 0.05) } else { (y + 0.05) / (x + 0.05) }
+}
+
+test "text contrast is at least 4.5 to 1 in both palettes" {
+    for dark in [false, true] {
+        let p = palette(dark)
+        let pairs: Vec<(u32, u32)> = [(p.text, p.page), (p.text, p.surface), (p.text, p.accent_soft), (p.text, p.hover), (p.muted, p.page), (p.muted, p.surface), (p.muted, p.accent_soft), (p.muted, p.hover), (p.accent, p.surface), (p.accent, p.accent_soft), (p.on_fill, p.primary), (p.on_fill, p.primary_hover), (p.on_fill, p.danger), (p.ok, p.ok_bg), (p.warn, p.warn_bg), (p.bad, p.bad_bg), (p.ok, p.surface), (p.warn, p.surface), (p.bad, p.surface)]
+        for (ink, bg) in pairs {
+            assert ratio(ink, bg) >= 4.5
+        }
+    }
+}
+
+test "theme choice: missing or broken file is System, nothing is created on load" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/s")?
+        assert load_theme("/s/app") == Theme.System
+        assert !(std.sys.Fs.exists("/s/app")?)
+        assert save_theme("/s/app", .Dark)
+        assert load_theme("/s/app") == Theme.Dark
+        assert save_theme("/s/app", .Light)
+        assert load_theme("/s/app") == Theme.Light
+        std.sys.write_text("/s/app/ui.json", "not json")?
+        assert load_theme("/s/app") == Theme.System
+        std.sys.write_text("/s/app/ui.json", r#"{"theme":"purple"}"#)?
+        assert load_theme("/s/app") == Theme.System
+    }
+}
+
+test "System follows the system, a pick is saved" {
+    let s = State {}
+    s.system_dark = true
+    assert is_dark(s)
+    update(mut s, .Pick(.Light), mut ui.Cmds.new<Msg>())
+    assert !is_dark(s)
+    assert s.effects.len() == 1
+    update(mut s, .Pick(.System), mut ui.Cmds.new<Msg>())
+    assert is_dark(s)
+}

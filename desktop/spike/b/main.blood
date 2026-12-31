@@ -1,0 +1,32 @@
+namespace b
+
+@derive(std.Json)
+struct Event {
+    user: str
+}
+
+@derive(std.Json)
+struct Reply {
+    user: str
+    source: str
+}
+
+pub layer Api: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/ingest", 1)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        if req.route_id() != 1 {
+            return http.Response.text(404, "not found")
+        }
+        let source = req.header("x-source") ?? "none"
+        match try req.json<Event>() {
+            .Ok(e) => http.Response.json(200, Reply { user: e.user.clone(), source: source.clone() })
+            .Err(err) => err.answer
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, http.RouteConflict } {
+    provide { Api } { http.serve(18431)? }
+}

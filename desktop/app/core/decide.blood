@@ -1,0 +1,57 @@
+namespace tracker.core
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Accept
+    Hold
+    Drop
+}
+
+pub fn decide(q: Request, started_at: Option<i64>, session_at: Option<i64>, registry: Registry, login: Login, now: i64) -> Verdict {
+    let .Some(account) = q.account.clone() else { return Verdict.Drop }
+    let .Some(registered) = registry.since(q.tool.name(), account, now) else { return Verdict.Drop }
+    if q.tool == Tool.ClaudeCode && !q.model.starts_with("claude-") {
+        return Verdict.Drop
+    }
+    if q.request_id.is_none() {
+        return Verdict.Drop
+    }
+    let .Some(start) = started_at else { return Verdict.Drop }
+    if start < registered || now - q.at > 3600000 {
+        return Verdict.Drop
+    }
+    if (login.current.clone() ?? "") != account {
+        return Verdict.Drop
+    }
+    if login.changed_between(start, q.at + 5000) {
+        return Verdict.Drop
+    }
+    if q.tool == Tool.Codex {
+        let .Some(opened) = session_at else { return Verdict.Drop }
+        if login.changed_between(opened, 9000000000000000) {
+            return Verdict.Drop
+        }
+    }
+    if now < q.at + 5000 || login.observed_at < q.at + 5000 {
+        return Verdict.Hold
+    }
+    Verdict.Accept
+}
+
+pub fn decide_metric(m: Metric, registry: Registry, login: Login, now: i64) -> Verdict {
+    let .Some(account) = m.account.clone() else { return Verdict.Drop }
+    let .Some(registered) = registry.since(m.tool.name(), account, now) else { return Verdict.Drop }
+    if m.start < registered || now - m.end > 3600000 {
+        return Verdict.Drop
+    }
+    if (login.current.clone() ?? "") != account {
+        return Verdict.Drop
+    }
+    if login.changed_between(m.start - 5000, m.end + 5000) {
+        return Verdict.Drop
+    }
+    if now < m.end + 5000 || login.observed_at < m.end + 5000 {
+        return Verdict.Hold
+    }
+    Verdict.Accept
+}

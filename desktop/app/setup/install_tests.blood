@@ -1,0 +1,179 @@
+namespace tracker.setup
+
+layer Launchd.Fake(move root: str, move works: bool): Launchd needs { std.sys.Fs } {
+    fn binary() -> str {
+        "${root}/fake-background"
+    }
+
+    fn start(plist: str) -> bool {
+        let _ = try std.sys.write_text("${root}/agent-started", plist)
+        works
+    }
+
+    fn stop() -> bool {
+        let _ = try std.sys.write_text("${root}/agent-stopped", "x")
+        true
+    }
+}
+
+const CLAUDE_ORIGINAL: str = "{\n  \"model\": \"opus\",\n  \"env\": {\n    \"KEEP\": \"1\"\n  }\n}\n"
+const CODEX_ORIGINAL: str = "model = \"gpt\"\n\n[projects.\"/work\"]\ntrust_level = \"trusted\"\n"
+
+priv fn chosen(home: str) -> Vec<ToolLogin> {
+    [
+        login_of("claude_code", "${home}/.claude", "logged_in", .None),
+        login_of("codex", "${home}/.codex", "logged_in", .None),
+    ]
+}
+
+priv fn seed_profiles(home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    seed("${home}/fake-background", "binary")?
+    seed("${home}/.claude/settings.json", CLAUDE_ORIGINAL)?
+    seed("${home}/.codex/config.toml", CODEX_ORIGINAL)?
+}
+
+test "install twice is stable and uninstall restores the originals" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            provide { ui.desktop.CredentialHost.Memory, Launchd.Fake(home.clone(), true) } {
+                seed_profiles(home)?
+                let first = install("https://tracker.kantor.example", "cloud-secret", chosen(home))
+                assert first.len() == 2
+                assert first[0].ok
+                assert first[1].ok
+
+                let saved = load_settings()?
+                assert saved.profiles.len() == 2
+                assert saved.desktop_token.len() == 64
+                assert saved.profiles[0].token.len() == 64
+                assert load_key()? == "cloud-secret"
+                assert mode_of(settings_dir()) == 448
+                assert mode_of("${settings_dir()}/settings.json") == 384
+                assert !text_of("${settings_dir()}/settings.json").contains("cloud-secret")
+                assert !text_of(plist_path()).contains("cloud-secret")
+
+                let claude = text_of("${home}/.claude/settings.json")
+                let codex = text_of("${home}/.codex/config.toml")
+                assert claude.contains(saved.profiles[0].token)
+                assert claude.contains("\"KEEP\": \"1\"")
+                assert !claude.contains("OTEL_LOG_RAW_API_BODIES")
+                assert codex.contains(saved.profiles[1].token)
+                assert codex.starts_with(CODEX_ORIGINAL)
+                assert codex.contains("\nlog_user_prompt = true\n")
+                assert codex.contains("\nexporter = { otlp-http")
+                assert codex.contains("\ntrace_exporter = { otlp-http")
+
+                let second = install("https://tracker.kantor.example", "cloud-secret", chosen(home))
+                assert second[0].ok
+                assert second[1].ok
+                assert text_of("${home}/.claude/settings.json") == claude
+                assert text_of("${home}/.codex/config.toml") == codex
+                assert load_settings()?.port == saved.port
+
+                assert uninstall().len() == 0
+                assert text_of("${home}/.claude/settings.json") == CLAUDE_ORIGINAL
+                assert text_of("${home}/.codex/config.toml") == CODEX_ORIGINAL
+                assert !present("${settings_dir()}/settings.json")
+                assert !present(plist_path())
+                assert ui.desktop.MemoryCredentialCtrl.count() == 0
+            }
+        }
+    }
+}
+
+test "uninstall keeps values the employee changed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            provide { ui.desktop.CredentialHost.Memory, Launchd.Fake(home.clone(), true) } {
+                seed_profiles(home)?
+                assert install("http://127.0.0.1:8080", "k", chosen(home))[0].ok
+                let file = "${home}/.claude/settings.json"
+                seed(file, text_of(file).replace("\"otlp\"", "\"console\""))?
+                assert uninstall().len() == 0
+                let left = text_of(file)
+                assert left.contains("\"console\"")
+                assert left.contains("\"KEEP\": \"1\"")
+                assert !left.contains("x-tracker-token")
+            }
+        }
+    }
+}
+
+test "existing telemetry settings are refused and left alone" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            provide { ui.desktop.CredentialHost.Memory, Launchd.Fake(home.clone(), true) } {
+                let claude = r#"{"env":{"OTEL_EXPORTER_OTLP_ENDPOINT":"http://other"}}"#
+                let codex = "[otel]\nexporter = \"none\"\n"
+                seed_profiles(home)?
+                seed("${home}/.claude/settings.json", claude)?
+                seed("${home}/.codex/config.toml", codex)?
+
+                let results = install("https://tracker.kantor.example", "k", chosen(home))
+                assert !results[0].ok
+                assert results[0].message.contains("OTEL_EXPORTER_OTLP_ENDPOINT")
+                assert !results[1].ok
+                assert results[1].message.contains("otel.exporter")
+                assert text_of("${home}/.claude/settings.json") == claude
+                assert text_of("${home}/.codex/config.toml") == codex
+                assert !present("${settings_dir()}/settings.json")
+                assert !present("${home}/agent-started")
+
+                seed("${home}/.claude/settings.json", "{}")?
+                std.sys.Env.TestControl.set("OTEL_LOGS_EXPORTER", "console")
+                assert (find_conflict("claude_code", "${home}/.claude") ?? "") == "environment variable OTEL_LOGS_EXPORTER"
+            }
+        }
+    }
+}
+
+test "a failed agent start undoes the whole install" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            provide { ui.desktop.CredentialHost.Memory, Launchd.Fake(home.clone(), false) } {
+                seed_profiles(home)?
+                let results = install("https://tracker.kantor.example", "k", chosen(home))
+                assert !results[0].ok
+                assert !results[1].ok
+                assert text_of("${home}/.claude/settings.json") == CLAUDE_ORIGINAL
+                assert text_of("${home}/.codex/config.toml") == CODEX_ORIGINAL
+                assert !present("${settings_dir()}/settings.json")
+                assert !present("${settings_dir()}/bin/tracker-background")
+                assert !present(plist_path())
+                assert ui.desktop.MemoryCredentialCtrl.count() == 0
+            }
+        }
+    }
+}
+
+test "only https or loopback http cloud urls" {
+    assert url_allowed("https://tracker.kantor.example")
+    assert url_allowed("http://localhost:3000/x")
+    assert !url_allowed("http://tracker.kantor.example")
+    assert !url_allowed("http://localhost.evil.example")
+    assert !url_allowed("http://127.0.0.1:80@evil.example")
+}
+
+test "editing an empty object and an empty toml round trips" {
+    let want = claude_wanted(4000, "t")
+    assert claude_remove(claude_add("{}", want), want) == "{}"
+    let lines = codex_wanted(4000, "t")
+    assert codex_remove(codex_add("", lines), lines) == ""
+    assert codex_conflict(codex_add("", lines), lines).is_none()
+}

@@ -1,0 +1,16 @@
+namespace g.core
+
+test "unknown fields, missing option, null encoding" {
+    let e = std.json.decode<Event>(r#"{"user":"a","extra":{"x":1},"attributes":[{"key":"k","value":"v","more":true}]}"#)?
+    assert e.tokens.is_none()
+    assert (attr(e, "k") ?? "") == "v"
+    let out = std.json.encode(e)
+    assert out.contains(r#""tokens":null"#)
+}
+
+test "set lookup" {
+    let allowed = Set.new<str>()
+    let _ = allowed.insert("dimas@example.com")
+    assert allowed.contains("dimas@example.com")
+    assert !allowed.contains("x@example.com")
+}

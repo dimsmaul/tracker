@@ -1,0 +1,63 @@
+namespace tracker.desktop
+
+fn named(name: str, tokens: u64, cost: Option<f64>) -> NamedUsage {
+    NamedUsage { name: .Some(name.clone()), usage: Usage { requests: 1, tokens_input: .Some(tokens), cost_usd_estimate: cost } }
+}
+
+test "usage numbers are short and missing is not zero" {
+    assert short_count(0) == "0"
+    assert short_count(999) == "999"
+    assert short_count(1000) == "1K"
+    assert short_count(1234567) == "1.2M"
+    assert short_count(999960) == "1M"
+    assert short_count(2500000000) == "2.5B"
+    let none: Option<u64> = .None
+    assert tokens_text(none) == MISSING
+    let no_cost: Option<f64> = .None
+    let cost: Option<f64> = .Some(1234.567)
+    assert money(no_cost) == MISSING
+    assert money(cost) == "US$$ 1,234.57"
+}
+
+test "the value axis has four round steps that cover the peak" {
+    assert axis_step(0) == 1
+    assert axis_step(4) == 1
+    assert axis_step(5) == 2
+    assert axis_step(2150000) == 1000000
+    assert axis_step(48000000) == 20000000
+}
+
+test "cost note says how many requests report cost" {
+    assert cost_note(Usage {}) == "No requests yet"
+    assert cost_note(Usage { requests: 12 }) == "No request reports a cost"
+    assert cost_note(Usage { requests: 12, requests_with_cost: 9 }) == "Estimated, 9 of 12 requests report cost"
+    assert cost_note(Usage { requests: 12, requests_with_cost: 12 }) == "Estimated"
+}
+
+test "top five and the rest summed as Other" {
+    let rows: Vec<NamedUsage> = []
+    for i in 0..7 {
+        rows.push(named("m$i", 10, if i == 6 { .Some(0.5) } else { .None }))
+    }
+    let top = top_rows(rows)
+    assert top.len() == 6
+    assert (top[5].name.clone() ?? "") == "Other"
+    assert top[5].usage.requests == 2
+    assert (all_tokens(top[5].usage) ?? 0u64) == 20
+    assert (top[5].usage.cost_usd_estimate ?? 0.0) == 0.5
+    assert weekday_label("2027-01-01") == "Fri 01"
+}
+
+test "usage keeps the last numbers while silent and explains an old Background" {
+    let body = r#"{"days":[],"total":{"requests":0,"tokens_input":0,"tokens_output":0,"tokens_cache_read":0,"tokens_cache_write":0,"cost_usd_estimate":0,"requests_with_cost":0},"tools":[],"models":[],"projects":[]}"#
+    let s = State {}
+    apply(mut s, .Usage { body: body, error: .None })
+    assert s.usage.is_some()
+    assert s.usage_error.is_empty()
+    apply(mut s, .Usage { body: "", error: .Some(.Unreachable) })
+    assert s.usage.is_some()
+    assert s.usage_error == "The Background service is not responding."
+    apply(mut s, .Usage { body: "", error: .Some(.Missing) })
+    assert s.usage.is_none()
+    assert s.usage_error.contains("older version")
+}

@@ -1,0 +1,79 @@
+namespace tracker.setup
+
+priv fn seed(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    std.sys.write_text(path, text)?
+}
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } {
+    read_config(path) ?? "<unreadable>"
+}
+
+priv fn chatgpt_auth(email: str) -> str {
+    let claims = std.enc.base64_str(std.bytes.of_str("{\"email\":\"${email}\"}"), .UrlNoPad)
+    "{\"auth_mode\":\"chatgpt\",\"OPENAI_API_KEY\":null,\"tokens\":{\"id_token\":\"e30.${claims}.c2ln\",\"access_token\":\"secret-access\"}}"
+}
+
+test "scan finds profiles, accounts and unsupported tools" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            std.sys.Env.TestControl.set("CODEX_HOME", "${home}/work-codex")
+            seed("${home}/.claude.json", r#"{"projects":{},"oauthAccount":{"emailAddress":" Dev@Kantor.Example "}}"#)?
+            seed("${home}/.claude/keep", "x")?
+            seed("${home}/.codex/auth.json", r#"{"auth_mode":"apikey","OPENAI_API_KEY":"sk-secret"}"#)?
+            seed("${home}/work-codex/auth.json", chatgpt_auth("AI@kantor.example"))?
+            seed("${home}/.kimi-code/keep", "x")?
+
+            let found = scan_tools()
+            assert found.len() == 4
+
+            let claude = read_login("claude_code", "${home}/.claude")
+            assert claude.state == "logged_in"
+            assert (claude.account ?? "") == "dev@kantor.example"
+
+            let work = read_login("codex", "${home}/work-codex")
+            assert (work.account ?? "") == "ai@kantor.example"
+
+            let keyed = read_login("codex", "${home}/.codex")
+            assert keyed.state == "no_account"
+            assert keyed.account.is_none()
+
+            let kimi = read_login("kimi", "${home}/.kimi-code")
+            assert !kimi.supported
+            assert kimi.state == "unknown"
+        }
+    }
+}
+
+test "logged out, api key override and broken files give no account" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            assert read_login("claude_code", "${home}/.claude").state == "logged_out"
+            assert read_login("codex", "${home}/.codex").state == "logged_out"
+
+            seed("${home}/.claude.json", r#"{"oauthAccount":{"emailAddress":"dev@kantor.example"}}"#)?
+            seed("${home}/.claude/settings.json", r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"secret","ANTHROPIC_BASE_URL":"https://api.z.ai/api/anthropic"}}"#)?
+            assert read_login("claude_code", "${home}/.claude").state == "no_account"
+            let zai = false
+            for t in scan_tools() {
+                if t.tool == "zai" {
+                    zai = true
+                }
+            }
+            assert zai
+
+            seed("${home}/.codex/auth.json", "not json")?
+            assert read_login("codex", "${home}/.codex").state == "unknown"
+            seed("${home}/.codex/config.toml", "cli_auth_credentials_store = \"keyring\"\n")?
+            assert read_login("codex", "${home}/.codex").state == "unknown"
+        }
+    }
+}

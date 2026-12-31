@@ -1,0 +1,69 @@
+namespace e
+
+@derive(Eq)
+enum Msg {
+    Save
+    Edited(str)
+    Close
+}
+
+struct State {
+    email: str = "dimas@example.com"
+    saved: u64 = 0
+}
+
+fn shell(_s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window(0, "Tracker proof", 360.0, 180.0)
+    sh.every("close", std.time.seconds(3), Msg.Close)
+}
+
+fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { gap: 8.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.field("email", "Registered email", s.email, ui.FieldSpec {}, { move value => Msg.Edited(value) })
+        v.button("save", "Save", Msg.Save)
+    }
+}
+
+fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Save => s.saved += 1
+        Msg.Edited(value) => s.email = value
+        Msg.Close => cmds.quit()
+    }
+}
+
+fn headless() -> bool needs { ui.WindowHost } {
+    let state = State {}
+    let r = ui.app.Runner.open_headless<u8, Msg>()
+    defer r.close()
+    let _ = r.next(mut state, shell, draw, update)
+    let _ = r.next(mut state, shell, draw, update)
+    let shot = false
+    let found = r.with_window(0) { window => shot = window.screenshot("headless.png") }
+    found && shot
+}
+
+fn windowed() -> bool needs { ui.WindowHost } {
+    let state = State {}
+    let r = ui.app.Runner.open<u8, Msg>()
+    defer r.close()
+    let shot = false
+    let turns: u64 = 0
+    while r.next(mut state, shell, draw, update) {
+        turns += 1
+        if turns == 2 {
+            let _ = r.with_window(0) { window => shot = window.screenshot("window.png") }
+        }
+    }
+    shot && r.open_error_count() == 0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        let a = headless()
+        let b = windowed()
+        dbg(a)
+        dbg(b)
+        if a && b { 0 } else { 1 }
+    }
+}

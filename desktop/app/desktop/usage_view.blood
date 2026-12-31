@@ -1,0 +1,209 @@
+namespace tracker.desktop
+
+const PLOT_H: f32 = 160.0
+const STEP_H: f32 = 40.0
+const AXIS_W: f32 = 40.0
+const BAR_W: f32 = 20.0
+
+fn note_height(mut v: ui.View<Msg>, note: str, inner: f32) -> f32 {
+    let length = v.measure_text(note, caption_font())
+    let height: f32 = 16.0
+    let room = inner * 0.9
+    while length > room {
+        height = height + 16.0
+        room = room + inner * 0.9
+    }
+    height
+}
+
+fn stat(p: Palette, mut v: ui.View<Msg>, key: str, label: str, value: str, note: str, width: f32, height: f32) {
+    let st = surface(p, mut v)
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: height }, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        caption(p, mut v, "l", label)
+        if value == MISSING || v.measure_text(value, title_font()) > width - 34.0 {
+            txt(mut v, "v", value, section_font(), if value == MISSING { p.muted } else { p.text })
+        } else {
+            txt(mut v, "v", value, title_font(), p.text)
+        }
+        if !note.is_empty() {
+            caption(p, mut v, "n", note)
+        }
+    }
+}
+
+fn swatch(p: Palette, mut v: ui.View<Msg>, key: str, label: str, color: u32) {
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        let st = v.style(ui.Style { bg: .Some(rgb(color)), radius: 2.0 })
+        v.rect("s", ui.Box { style: st, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        caption(p, mut v, "l", label)
+    }
+}
+
+fn bar_height(part: u64, top: u64) -> f32 {
+    if part == 0u64 || top == 0u64 {
+        return 0.0
+    }
+    std.num.max<f32>(part.to_f32() / top.to_f32() * PLOT_H, 3.0)
+}
+
+fn segment(mut v: ui.View<Msg>, key: str, color: u32, height: f32) {
+    if height > 0.0 {
+        let st = v.style(ui.Style { bg: .Some(rgb(color)), radius: 2.0 })
+        v.rect(key, ui.Box { style: st, w: .Fixed { pt: BAR_W }, h: .Fixed { pt: height } })
+    }
+}
+
+fn day_column(p: Palette, mut v: ui.View<Msg>, d: DayUsage, today: bool, top: u64, width: f32) {
+    let baseline = PLOT_H + STEP_H / 2.0
+    v.col("plot", ui.Box { h: .Fixed { pt: baseline }, align: .Center, justify: .End }) { mut v =>
+        let total = all_tokens(d.usage)
+        let text = match total {
+            .Some(n) => if n == 0u64 { "" } else { short_count(n) }
+            .None => "N/A"
+        }
+        if !text.is_empty() {
+            centered(mut v, "value", text, ui.Font.sized(12.0, ui.FACE_MEDIUM), p.text)
+        }
+        segment(mut v, "cache", p.cache, bar_height(cache_tokens(d.usage) ?? 0u64, top))
+        segment(mut v, "io", p.bar, bar_height(io_tokens(d.usage) ?? 0u64, top))
+    }
+    v.col("when", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if today {
+            centered(mut v, "label", "Today", ui.Font.sized(12.0, ui.FACE_SEMIBOLD), p.accent)
+        } else {
+            centered(mut v, "label", weekday_label(d.day), caption_font(), p.muted)
+        }
+    }
+}
+
+fn grid_lines(p: Palette, mut v: ui.View<Msg>, step: u64) {
+    v.col("grid", ui.Box {}) { mut v =>
+        for i in 0..5u64 {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: STEP_H }, gap: 8.0, align: .Center }) { mut v =>
+                let value = short_count(step * (4u64 - i))
+                cell(mut v, "value", value, AXIS_W, caption_font(), p.muted, true)
+                let line = v.style(ui.Style { bg: .Some(rgb(p.line)) })
+                v.rect("line", ui.Box { style: line, h: .Fixed { pt: 1.0 } })
+            }
+        }
+    }
+}
+
+fn chart_head(p: Palette, mut v: ui.View<Msg>, legend: bool) {
+    v.row("head", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+        v.col("t", ui.Box {}) { mut v =>
+            txt(mut v, "h", "Tokens per day", section_font(), p.text)
+        }
+        if legend {
+            swatch(p, mut v, "io", "Input + output", p.bar)
+            swatch(p, mut v, "cache", "Cache", p.cache)
+        }
+    }
+}
+
+fn chart(p: Palette, mut v: ui.View<Msg>, days: Vec<DayUsage>, width: f32) {
+    card(p, mut v, "chart", 12.0) { mut v =>
+        chart_head(p, mut v, true)
+        let peak = 0u64
+        for d in days {
+            peak = std.num.max(peak, all_tokens(d.usage) ?? 0u64)
+        }
+        let step = axis_step(peak)
+        let inner = width - 34.0
+        let column = (inner - AXIS_W - 8.0) / 7.0
+        v.stack("plot", ui.Box { h: .Fixed { pt: PLOT_H + STEP_H / 2.0 + 24.0 } }) { mut v =>
+            grid_lines(p, mut v, step)
+            v.row("bars", ui.Box {}) { mut v =>
+                v.spacer("axis", .Fixed { pt: AXIS_W + 8.0 }, .Fixed { pt: 0.0 })
+                for i in 0..days.len() {
+                    v.col_ix(i, ui.Box { w: .Fixed { pt: column } }) { mut v =>
+                        day_column(p, mut v, days[i], i + 1u64 == days.len(), step * 4u64, column)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn empty_chart(p: Palette, mut v: ui.View<Msg>, height: f32, width: f32) {
+    let st = surface(p, mut v)
+    v.col("chart", ui.Box { style: st, h: .Fixed { pt: height }, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        chart_head(p, mut v, false)
+        v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            v.system_symbol("icon", "chart.bar", 32.0, 24.0, 1u8, .Color { color: rgb(p.muted) })
+            centered(mut v, "h", "No usage in the last 7 days", section_font(), p.text)
+            v.col("next", ui.Box { w: .Fixed { pt: std.num.min<f32>(width - 64.0, 400.0) } }) { mut v =>
+                centered(mut v, "d", "Restart any open Claude Code or Codex session, then use it. Usage appears here.", body_font(), p.muted)
+            }
+        }
+    }
+}
+
+fn usage_line(mut v: ui.View<Msg>, name: str, requests: str, tokens: str, share: str, cost: str, width: f32, font: ui.Font, color: u32) {
+    let rest = std.num.max<f32>(width - 34.0 - 4.0 * 8.0 - (68.0 + 64.0 + 48.0 + 88.0), 80.0)
+    v.row("line", ui.Box { gap: 8.0 }) { mut v =>
+        cell(mut v, "name", name, rest, font, color, false)
+        cell(mut v, "requests", requests, 68.0, font, color, true)
+        cell(mut v, "tokens", tokens, 64.0, font, color, true)
+        cell(mut v, "share", share, 48.0, font, color, true)
+        cell(mut v, "cost", cost, 88.0, font, color, true)
+    }
+}
+
+fn breakdown(p: Palette, mut v: ui.View<Msg>, key: str, title: str, rows: Vec<NamedUsage>, tools: bool, total: Option<u64>, width: f32) {
+    let shown = top_rows(rows)
+    card(p, mut v, key, 8.0) { mut v =>
+        txt(mut v, "h", title, section_font(), p.text)
+        usage_line(mut v, "Name", "Requests", "Tokens", "Share", "Est. cost", width, ui.Font.sized(12.0, ui.FACE_MEDIUM), p.muted)
+        for i in 0..shown.len() {
+            v.col_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                divider(p, mut v, "rule")
+                let name = shown[i].name.clone() ?? "Unknown"
+                let label = if tools { tool_label(name) } else { name }
+                let u = shown[i].usage.clone()
+                let tokens = all_tokens(u)
+                usage_line(mut v, label, grouped("${u.requests}"), tokens_text(tokens), share_text(tokens, total), money(u.cost_usd_estimate), width, body_font(), p.text)
+            }
+        }
+    }
+}
+
+fn draw_usage(p: Palette, s: State, mut v: ui.View<Msg>, width: f32) {
+    page_title(p, mut v, "Usage", "Only registered office accounts on this laptop are counted.", width)
+    if !s.usage_error.is_empty() {
+        notice(p, mut v, "error", s.usage_error, .Bad)
+    }
+    let .Some(report) = s.usage else {
+        if s.usage_error.is_empty() {
+            notice(p, mut v, "loading", "Loading usage...", .Neutral)
+        }
+        return
+    }
+    if report.days.is_empty() {
+        return
+    }
+    let today = report.days[report.days.len() - 1u64].usage.clone()
+    let total = report.total.clone()
+    let third = (width - 24.0) / 3.0
+    let notes = [requests_text(today.requests), requests_text(total.requests), cost_note(total)]
+    let tall: f32 = 16.0
+    for i in 0..3u64 {
+        tall = std.num.max<f32>(tall, note_height(mut v, notes[i], third - 34.0))
+    }
+    let card_h = 80.0 + tall
+    v.row("figures", ui.Box { gap: 12.0 }) { mut v =>
+        stat(p, mut v, "today", "Today", tokens_text(all_tokens(today)), notes[0], third, card_h)
+        stat(p, mut v, "week", "Last 7 days", tokens_text(all_tokens(total)), notes[1], third, card_h)
+        stat(p, mut v, "cost", "Est. cost, 7 days", money(total.cost_usd_estimate), notes[2], third, card_h)
+    }
+    if total.requests == 0u64 {
+        let height = std.num.max<f32>(v.height() - 280.0, 224.0)
+        empty_chart(p, mut v, height, width)
+        return
+    }
+    chart(p, mut v, report.days, width)
+    let tokens = all_tokens(total)
+    breakdown(p, mut v, "tools", "By tool", report.tools, true, tokens, width)
+    breakdown(p, mut v, "models", "By model", report.models, false, tokens, width)
+    breakdown(p, mut v, "projects", "By project", report.projects, false, tokens, width)
+}

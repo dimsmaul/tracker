@@ -1,0 +1,41 @@
+namespace tracker.core
+
+pub struct Change {
+    after: i64
+    seen: i64
+}
+
+pub struct Login {
+    current: Option<str>
+    observed_at: i64
+    started: bool
+    changes: Vec<Change>
+}
+
+pub fn Login.new() -> Login {
+    Login { current: .None, observed_at: -9000000000000000, started: false, changes: [] }
+}
+
+pub fn Login.observe(mut l: Login, account: Option<str>, now: i64) {
+    let next: Option<str> = .None
+    if account is .Some(a) {
+        next = normalize_account(a)
+    }
+    let was = l.current.clone() ?? ""
+    let is_now = next.clone() ?? ""
+    if !l.started || was != is_now {
+        l.changes.push(Change { after: l.observed_at, seen: now })
+    }
+    l.current = next
+    l.observed_at = now
+    l.started = true
+}
+
+pub fn Login.changed_between(l: Login, first: i64, last: i64) -> bool {
+    for c in l.changes {
+        if c.seen >= first && c.after <= last {
+            return true
+        }
+    }
+    false
+}

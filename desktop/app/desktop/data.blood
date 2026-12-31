@@ -1,0 +1,403 @@
+namespace tracker.desktop
+
+@derive(std.Json)
+pub struct Account {
+    pub tool: str
+    pub account: str
+}
+
+@derive(std.Json)
+pub struct CloudConfig {
+    pub user: str
+    pub accounts: Vec<Account>
+}
+
+@derive(std.Json)
+pub struct LocalProfile {
+    pub tool: str
+    pub dir: str
+    pub last_telemetry_at: Option<str>
+}
+
+@derive(std.Json)
+pub struct LocalStatus {
+    pub state: str
+    pub user: Option<str>
+    pub last_sent_at: Option<str>
+    pub queued: Option<u64>
+    pub sent_today: Option<u64>
+    pub discarded: Option<u64>
+    pub accounts: Vec<Account>
+    pub profiles: Vec<LocalProfile>
+}
+
+@derive(std.Json)
+pub struct Item {
+    pub cursor: i64
+    pub status: str
+    pub sent_at: Option<str>
+    pub body: str
+}
+
+@derive(std.Json)
+pub struct Page {
+    pub items: Vec<Item>
+    pub next: Option<i64>
+}
+
+@derive(std.Json)
+pub struct Request {
+    pub request_id: Option<str>
+    pub provider: Option<str>
+    pub model: Option<str>
+    pub tokens_input: Option<u64>
+    pub tokens_output: Option<u64>
+    pub tokens_cache_read: Option<u64>
+    pub tokens_cache_write: Option<u64>
+    pub tokens_reasoning: Option<u64>
+    pub cost_usd_estimate: Option<f64>
+    pub duration_ms: Option<u64>
+    pub ttft_ms: Option<u64>
+    pub status: Option<str>
+    pub error: Option<std.json.Value>
+    pub attempt: Option<u64>
+    pub reasoning_effort: Option<str>
+    pub service_tier: Option<str>
+}
+
+@derive(std.Json)
+pub struct Project {
+    pub name: Option<str>
+    pub path: Option<str>
+    pub repo: Option<str>
+    pub branch: Option<str>
+}
+
+@derive(std.Json)
+pub struct ToolUse {
+    pub name: Option<str>
+    pub success: Option<bool>
+    pub duration_ms: Option<u64>
+    pub input: Option<std.json.Value>
+    pub output: Option<std.json.Value>
+}
+
+@derive(std.Json)
+pub struct Content {
+    pub prompt: Option<str>
+    pub response: Option<str>
+    pub tools: Option<Vec<ToolUse>>
+}
+
+@derive(std.Json)
+pub struct Activity {
+    pub metric: Option<str>
+    pub value: Option<f64>
+    pub window_start: Option<str>
+}
+
+@derive(std.Json)
+pub struct Event {
+    pub kind: Option<str>
+    pub tool: Option<str>
+    pub tool_version: Option<str>
+    pub account: Option<str>
+    pub session_id: Option<str>
+    pub occurred_at: Option<str>
+    pub request: Option<Request>
+    pub project: Option<Project>
+    pub content: Option<Content>
+    pub activity: Option<Activity>
+}
+
+pub struct Row {
+    pub status: str
+    pub body: str
+    pub event: Option<Event>
+}
+
+pub struct Filters {
+    pub date: str = ""
+    pub tool: str = ""
+    pub account: str = ""
+    pub project: str = ""
+}
+
+pub const MISSING: str = "Not available"
+
+pub fn text_or_missing(v: Option<str>) -> str {
+    match v {
+        .Some(s) => if s.is_empty() { MISSING.clone() } else { s.clone() }
+        .None => MISSING.clone()
+    }
+}
+
+pub fn num_or_missing(v: Option<u64>) -> str {
+    match v {
+        .Some(n) => "$n"
+        .None => MISSING.clone()
+    }
+}
+
+pub fn value_or_missing(v: Option<std.json.Value>) -> str {
+    match v {
+        .Some(x) => {
+            if std.json.Value.is_null(x) {
+                return MISSING.clone()
+            }
+            std.json.Value.as_str(x) ?? std.json.Value.encode(x)
+        }
+        .None => MISSING.clone()
+    }
+}
+
+pub fn cost_text(v: Option<f64>) -> str {
+    match v {
+        .Some(c) => "US$$ $c (estimated)"
+        .None => MISSING.clone()
+    }
+}
+
+pub fn tool_label(tool: str) -> str {
+    match tool {
+        "claude_code" => "Claude Code"
+        "codex" => "Codex"
+        "copilot" => "Copilot"
+        "antigravity" => "Antigravity"
+        "opencode" => "OpenCode"
+        "kimi" => "Kimi"
+        "zai" => "Z.ai"
+        _ => tool.clone()
+    }
+}
+
+pub fn match_label(supported: bool, state: str, tool: str, account: Option<str>, accounts: Vec<Account>) -> str {
+    if !supported {
+        return "Not supported yet"
+    }
+    if state == "logged_out" {
+        return "Not signed in"
+    }
+    if state != "logged_in" {
+        return "Account not readable"
+    }
+    let .Some(name) = account else {
+        return "Account not readable"
+    }
+    for a in accounts {
+        if a.tool == tool && a.account == name {
+            return "Tracked"
+        }
+    }
+    "Account not registered"
+}
+
+fn two(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+pub fn wib(utc: Option<str>) -> str {
+    let .Some(s) = utc else {
+        return MISSING.clone()
+    }
+    let parsed = std.time.parse_rfc3339(s) catch { std.Malformed { .. } => return MISSING.clone() }
+    let shifted = std.time.add(parsed, std.time.seconds(25200)) catch { _ => return MISSING.clone() }
+    let dt = std.time.utc(shifted)
+    let date = std.time.format_date(dt.date)
+    let hour = two(dt.time.hour.to_u64())
+    let minute = two(dt.time.minute.to_u64())
+    "$date $hour:$minute WIB"
+}
+
+pub fn row_from(item: Item) -> Row {
+    let event: Option<Event> = .None
+    match try std.json.decode<Event>(item.body) {
+        .Ok(e) => event = .Some(e.clone())
+        .Err(_) => {}
+    }
+    Row { status: item.status.clone(), body: item.body.clone(), event: event }
+}
+
+pub fn status_label(status: str) -> str {
+    match status {
+        "queued" => "Queued"
+        "sent" => "Sent"
+        "rejected" => "Rejected"
+        _ => MISSING.clone()
+    }
+}
+
+pub fn row_time(row: Row) -> str {
+    let .Some(e) = row.event else {
+        return MISSING.clone()
+    }
+    wib(e.occurred_at)
+}
+
+pub fn row_tool(row: Row) -> str {
+    let .Some(e) = row.event else {
+        return MISSING.clone()
+    }
+    let .Some(tool) = e.tool else {
+        return MISSING.clone()
+    }
+    tool_label(tool)
+}
+
+pub fn row_account(row: Row) -> str {
+    let .Some(e) = row.event else {
+        return MISSING.clone()
+    }
+    text_or_missing(e.account)
+}
+
+pub fn row_project(row: Row) -> str {
+    let .Some(e) = row.event else {
+        return MISSING.clone()
+    }
+    let .Some(p) = e.project else {
+        return MISSING.clone()
+    }
+    text_or_missing(p.name)
+}
+
+pub fn row_tokens(row: Row) -> str {
+    let .Some(e) = row.event else {
+        return MISSING.clone()
+    }
+    let .Some(r) = e.request else {
+        return MISSING.clone()
+    }
+    let .Some(input) = r.tokens_input else {
+        return MISSING.clone()
+    }
+    let .Some(output) = r.tokens_output else {
+        return MISSING.clone()
+    }
+    let total = input + output + (r.tokens_cache_read ?? 0u64) + (r.tokens_cache_write ?? 0u64)
+    "$total"
+}
+
+fn has(value: str, needle: str) -> bool {
+    let n = needle.trim()
+    n.is_empty() || std.text.ascii_lower_str(value).contains(std.text.ascii_lower_str(n))
+}
+
+pub fn row_matches(row: Row, f: Filters) -> bool {
+    has(row_time(row), f.date) && has(row_tool(row), f.tool) && has(row_account(row), f.account) && has(row_project(row), f.project)
+}
+
+@derive(Copy, Eq)
+pub enum Picker {
+    Date
+    Tool
+    Account
+    Project
+}
+
+pub struct Choice {
+    pub label: str
+    pub value: str
+}
+
+const SUGGESTIONS: u64 = 8
+
+pub fn row_day(row: Row) -> str {
+    let time = row_time(row)
+    if time == MISSING || time.len() < 10 {
+        return ""
+    }
+    time[0..10].clone()
+}
+
+pub fn seen_values(rows: Vec<Row>, picker: Picker) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in rows {
+        let value = match picker {
+            .Date => row_day(row)
+            .Tool => row_tool(row)
+            .Account => row_account(row)
+            .Project => row_project(row)
+        }
+        if !value.is_empty() && value != MISSING && !out.contains(value) {
+            out.push(value)
+        }
+    }
+    out.sort_by_key({ value => std.text.ascii_lower_str(value) })
+    if picker == .Date {
+        out.reverse()
+    }
+    out
+}
+
+fn choice(mut out: Vec<Choice>, label: str, value: str) {
+    out.push(Choice { label: label.clone(), value: value.clone() })
+}
+
+pub fn choices(rows: Vec<Row>, picker: Picker, f: Filters, today: str, yesterday: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let seen = seen_values(rows, picker)
+    match picker {
+        .Date => {
+            choice(mut out, "All dates", "")
+            choice(mut out, "Today", today)
+            choice(mut out, "Yesterday", yesterday)
+            for day in seen {
+                if day != today && day != yesterday {
+                    choice(mut out, day, day)
+                }
+            }
+        }
+        .Tool => {
+            choice(mut out, "All tools", "")
+            for tool in seen {
+                choice(mut out, tool, tool)
+            }
+        }
+        .Account => {
+            for value in seen {
+                if has(value, f.account) && out.len() < SUGGESTIONS {
+                    choice(mut out, value, value)
+                }
+            }
+        }
+        .Project => {
+            for value in seen {
+                if has(value, f.project) && out.len() < SUGGESTIONS {
+                    choice(mut out, value, value)
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn date_label(date: str, today: str, yesterday: str) -> str {
+    if date.is_empty() {
+        "All dates"
+    } else if date == today {
+        "Today"
+    } else if date == yesterday {
+        "Yesterday"
+    } else {
+        date.clone()
+    }
+}
+
+pub fn filtered(f: Filters) -> bool {
+    !f.date.is_empty() || !f.tool.is_empty() || !f.account.is_empty() || !f.project.is_empty()
+}
+
+pub fn wrap_text(text: str, width: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let rest = line.clone()
+        while rest.len() > width {
+            let cut = rest.floor_char_boundary(width)
+            out.push(rest[0..cut].clone())
+            rest = rest[cut..rest.len()].clone()
+        }
+        out.push(rest)
+    }
+    out
+}

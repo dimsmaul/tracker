@@ -1,0 +1,390 @@
+namespace tracker.desktop
+
+const LONG: str = "tim-pengembangan-aplikasi-lapangan-dan-absensi-karyawan@kantor-pusat.example"
+const LONG_NAME: str = "Muhammad Rafi Alamsyah Putra Nusantara Wijayakusuma"
+const LONG_DIR: str = "/Users/muhammad.rafi.alamsyah/Documents/kantor/proyek-pelanggan/konfigurasi/.claude"
+
+fn sample(screen: Screen) -> State {
+    let s = State {}
+    s.screen = screen
+    s.url = "https://tracker.kantor.example"
+    s.cloud = "https://tracker.kantor.example"
+    s.key = "kunci-palsu"
+    s.user = "Rafi"
+    s.accounts.push(Account { tool: "codex", account: "ai@kantor.example" })
+    s.accounts.push(Account { tool: "claude_code", account: "dev@kantor.example" })
+    s.tools.push(tracker.setup.ToolLogin { tool: "claude_code", dir: "/Users/rafi/.claude", supported: true, state: "logged_in", account: .Some("dev@kantor.example") })
+    s.tools.push(tracker.setup.ToolLogin { tool: "codex", dir: "/Users/rafi/.codex", supported: true, state: "logged_in", account: .Some("ai@kantor.example") })
+    s.tools.push(tracker.setup.ToolLogin { tool: "kimi", dir: "/Users/rafi/.kimi", supported: false, state: "unknown", account: .None })
+    s.installed.push(profile_key("claude_code", "/Users/rafi/.claude"))
+    s.results.push(tracker.setup.InstallResult { tool: "claude_code", dir: "/Users/rafi/.claude", ok: true, message: "" })
+    s.results.push(tracker.setup.InstallResult { tool: "codex", dir: "/Users/rafi/.codex", ok: false, message: "config.toml: [otel]" })
+    s.failures.push("cannot clean /Users/rafi/.codex/config.toml")
+    s.status = .Some(LocalStatus { state: "running", user: .Some("Rafi"), last_sent_at: .Some("2026-12-31T07:02:00.000Z"), queued: .Some(3), sent_today: .Some(1284), discarded: .Some(0), accounts: s.accounts.clone(), profiles: [] })
+    s.rows.push(row_from(Item { cursor: 3, status: "sent", sent_at: .None, body: r#"{"tool":"claude_code","tool_version":"2.1.0","account":"dev@kantor.example","session_id":"sesi-41","occurred_at":"2026-12-31T07:02:00.000Z","request":{"request_id":"req_01","provider":"anthropic","model":"claude-sonnet","tokens_input":12840,"tokens_output":932,"tokens_cache_read":1204332,"cost_usd_estimate":0.42,"duration_ms":8200,"status":"ok"},"project":{"name":"api-kantor-pelanggan","path":"/Users/rafi/kerja/api-kantor-pelanggan","repo":"kantor/api","branch":"fitur/tagihan"},"content":{"prompt":"Tolong cek kenapa tagihan bulanan dobel untuk pelanggan yang pindah paket di tengah bulan.","response":"Penyebabnya prorata dihitung dua kali.","tools":[{"name":"Read","success":true,"duration_ms":12,"input":"billing.go","output":null}]}}"# }))
+    s.rows.push(row_from(Item { cursor: 2, status: "queued", sent_at: .None, body: r#"{"tool":"codex","account":"ai@kantor.example","occurred_at":"2026-12-31T06:40:00.000Z","project":{"name":"web"},"request":{"tokens_input":900,"tokens_output":120}}"# }))
+    s.rows.push(row_from(Item { cursor: 1, status: "rejected", sent_at: .None, body: r#"{"tool":"codex","account":"ai@kantor.example","occurred_at":"2026-12-31T05:15:00.000Z"}"# }))
+    s.next = .Some(1)
+    s.today = "2026-12-31"
+    s.yesterday = "2026-12-30"
+    s.usage = .Some(report([420000, 1310000, 980000, 0, 2150000, 1720000, 1240000], true))
+    s
+}
+
+fn bare(screen: Screen) -> State {
+    let s = State {}
+    s.screen = screen
+    s.today = "2026-12-31"
+    s.yesterday = "2026-12-30"
+    s.status = .Some(LocalStatus { state: "running", user: .Some("Rafi"), last_sent_at: .None, queued: .Some(0), sent_today: .Some(0), discarded: .Some(0), accounts: [], profiles: [] })
+    s.usage = .Some(report([0, 0, 0, 0, 0, 0, 0], true))
+    s
+}
+
+fn long(screen: Screen) -> State {
+    let s = sample(screen)
+    s.user = LONG_NAME.clone()
+    s.url = "https://tracker-pemakaian-ai.kantor-pusat-cabang-bandung.example.co.id/api"
+    s.cloud = s.url.clone()
+    s.accounts.clear()
+    s.accounts.push(Account { tool: "claude_code", account: LONG.clone() })
+    s.tools.clear()
+    s.installed.clear()
+    s.tools.push(tracker.setup.ToolLogin { tool: "claude_code", dir: LONG_DIR.clone(), supported: true, state: "logged_in", account: .Some(LONG.clone()) })
+    s.tools.push(tracker.setup.ToolLogin { tool: "codex", dir: LONG_DIR.clone(), supported: true, state: "logged_in", account: .Some(LONG.clone()) })
+    s.results.clear()
+    s.results.push(tracker.setup.InstallResult { tool: "claude_code", dir: LONG_DIR.clone(), ok: true, message: "" })
+    s.results.push(tracker.setup.InstallResult { tool: "codex", dir: LONG_DIR.clone(), ok: false, message: "cannot write ${LONG_DIR}/config.toml: permission denied" })
+    s.failures.clear()
+    s.failures.push("cannot clean ${LONG_DIR}/config.toml")
+    s.status = .Some(LocalStatus { state: "cloud_unreachable", user: .Some(LONG_NAME.clone()), last_sent_at: .Some("2026-12-31T07:02:00.000Z"), queued: .Some(1284003), sent_today: .Some(12840032), discarded: .Some(100200), accounts: s.accounts.clone(), profiles: [] })
+    let names: Vec<str> = ["mobile-absensi-karyawan-lapangan-versi-baru-tahun-depan", "infra", "laporan", "arsip", "uji", "portal", "gudang", "kasir", "situs", "data"]
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        let day = 20 + i
+        let body = r#"{"tool":"opencode","account":"ACCOUNT","occurred_at":"2026-12-DAYT05:00:00.000Z","project":{"name":"NAME"}}"#.replace("DAY", "$day").replace("NAME", name).replace("ACCOUNT", LONG)
+        s.rows.push(row_from(Item { cursor: 1, status: "sent", sent_at: .None, body: body }))
+    }
+    let usage = report([420000000, 1310000000, 980000000, 0, 2150000000, 1720000000, 1240000000], true)
+    usage.projects[0] = NamedUsage { name: .Some(names[0].clone()), usage: usage.total.clone() }
+    s.usage = .Some(usage.clone())
+    s
+}
+
+fn spent(requests: u64, tokens: u64, priced: bool) -> Usage {
+    if requests == 0u64 {
+        return Usage { requests: 0, tokens_input: .Some(0), tokens_output: .Some(0), tokens_cache_read: .Some(0), tokens_cache_write: .Some(0), cost_usd_estimate: .Some(0.0) }
+    }
+    let cost: Option<f64> = if priced { .Some(tokens.to_f64() / 400000.0) } else { .None }
+    Usage {
+        requests: requests,
+        tokens_input: .Some(tokens / 5u64),
+        tokens_output: .Some(tokens / 10u64),
+        tokens_cache_read: .Some(tokens - tokens / 5u64 - tokens / 10u64),
+        cost_usd_estimate: cost,
+        requests_with_cost: if priced { requests - requests / 4u64 } else { 0u64 },
+    }
+}
+
+fn report(tokens: [u64; 7], priced: bool) -> UsageReport {
+    let days: Vec<DayUsage> = []
+    let sum = 0u64
+    let requests = 0u64
+    for i in 0..7 {
+        let n = if tokens[i] == 0u64 { 0u64 } else { tokens[i] / 100000u64 + 1u64 }
+        sum += tokens[i]
+        requests += n
+        let number = 26 + i
+        let day = if i == 6 { "2027-01-01" } else { "2026-12-$number" }
+        days.push(DayUsage { day: day, usage: spent(n, tokens[i], priced) })
+    }
+    let names: Vec<str> = ["api-kantor-pelanggan", "web", "mobile-absensi-karyawan-lapangan", "infra", "laporan", "arsip", "uji"]
+    let projects: Vec<NamedUsage> = []
+    let models: Vec<NamedUsage> = []
+    let tools: Vec<NamedUsage> = []
+    if requests > 0u64 {
+        for i in 0..7u64 {
+            projects.push(NamedUsage { name: .Some(names[i].clone()), usage: spent(requests / 7u64 + 1u64, sum / (i + 2u64) / 2u64, priced) })
+        }
+        models.push(NamedUsage { name: .Some("claude-sonnet-5-5-20260929"), usage: spent(requests / 2u64, sum / 10u64 * 7u64, priced) })
+        models.push(NamedUsage { name: .Some("gpt-5"), usage: spent(requests / 3u64, sum / 4u64, false) })
+        models.push(NamedUsage { name: .None, usage: spent(1, sum / 200u64, false) })
+        tools.push(NamedUsage { name: .Some("claude_code"), usage: spent(requests / 2u64, sum / 4u64 * 3u64, priced) })
+        tools.push(NamedUsage { name: .Some("codex"), usage: spent(requests / 2u64, sum / 4u64, false) })
+    }
+    UsageReport { days: days, total: spent(requests, sum, priced), tools: tools, models: models, projects: projects }
+}
+
+fn shot_state(name: str) -> State {
+    match name {
+        "setup-empty" => State {}
+        "setup" => sample(.Setup)
+        "setup-long" => long(.Setup)
+        "setup-checking" => {
+            let s = sample(.Setup)
+            s.checking = true
+            s
+        }
+        "setup-error" => {
+            let s = sample(.Setup)
+            s.error = "The cloud address must use https. http is only allowed for 127.0.0.1 or localhost."
+            s
+        }
+        "tools" => sample(.Tools)
+        "tools-empty" => bare(.Tools)
+        "tools-long" => long(.Tools)
+        "consent" => sample(.Consent)
+        "consent-empty" => bare(.Consent)
+        "consent-long" => long(.Consent)
+        "result" => sample(.Result)
+        "result-empty" => bare(.Result)
+        "result-long" => long(.Result)
+        "remove" => sample(.Remove)
+        "removed" => sample(.Removed)
+        "removed-empty" => bare(.Removed)
+        "removed-long" => long(.Removed)
+        "usage" => sample(.Usage)
+        "usage-empty" => bare(.Usage)
+        "usage-long" => long(.Usage)
+        "usage-huge-day" => {
+            let s = sample(.Usage)
+            s.usage = .Some(report([1200, 900, 48000000, 0, 3000, 500, 2100], true))
+            s
+        }
+        "usage-no-cost" => {
+            let s = sample(.Usage)
+            s.usage = .Some(report([420000, 1310000, 980000, 0, 2150000, 1720000, 1240000], false))
+            s
+        }
+        "usage-silent" => {
+            let s = sample(.Usage)
+            s.usage = .None
+            s.status = .None
+            s.silent = true
+            s.usage_error = "The Background service is not responding."
+            s
+        }
+        "status" => sample(.Status)
+        "status-empty" => bare(.Status)
+        "status-long" => long(.Status)
+        "status-silent" => {
+            let s = sample(.Status)
+            s.status = .None
+            s.silent = true
+            s
+        }
+        "status-key-rejected" => {
+            let s = sample(.Status)
+            s.status = .Some(LocalStatus { state: "key_rejected", user: .Some("Rafi"), last_sent_at: .None, queued: .None, sent_today: .None, discarded: .None, accounts: [], profiles: [] })
+            s
+        }
+        "settings" => sample(.Settings)
+        "settings-empty" => bare(.Settings)
+        "settings-long" => long(.Settings)
+        "sent" => sample(.Sent)
+        "sent-long" => long(.Sent)
+        "sent-empty" => bare(.Sent)
+        "sent-detail" => {
+            let s = sample(.Sent)
+            s.open = .Some(0)
+            s
+        }
+        "sent-filtered" => {
+            let s = sample(.Sent)
+            s.filters = Filters { date: "2026-12-31", tool: "Claude Code", account: "dev@kantor.example", project: "api-kantor-pelanggan" }
+            s
+        }
+        "sent-pick-date" => picking(.Date)
+        "sent-pick-tool" => picking(.Tool)
+        "sent-pick-account" => picking(.Account)
+        "sent-pick-project" => picking(.Project)
+        _ => {
+            let s = sample(.Sent)
+            s.filters.account = "nobody"
+            s.picker = .Some(.Account)
+            s
+        }
+    }
+}
+
+fn picking(picker: Picker) -> State {
+    let s = long(.Sent)
+    s.picker = .Some(picker)
+    s
+}
+
+fn small(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window_with(0, "AI Usage Tracker", window_spec(720.0, 520.0, is_dark(s)))
+}
+
+fn large(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window_with(0, "AI Usage Tracker", window_spec(1300.0, 850.0, is_dark(s)))
+}
+
+fn shoot(move state: State, w: f32, h: f32, path: str) -> bool needs { ui.WindowHost } {
+    let r = ui.app.Runner.open_headless<u8, Msg>()
+    defer r.close()
+    assert h > 0.0
+    for _ in 0..2 {
+        if w < 800.0 {
+            let _ = r.next(mut state, small, draw, update)
+        } else if w > 1000.0 {
+            let _ = r.next(mut state, large, draw, update)
+        } else {
+            let _ = r.next(mut state, shell, draw, update)
+        }
+    }
+    let shot = false
+    let found = r.with_window(0) { window => shot = window.screenshot(path) }
+    found && shot
+}
+
+fn gallery(folder: str, only: str) needs { ui.WindowHost } {
+    let names: Vec<str> = ["setup-empty", "setup", "setup-long", "setup-checking", "setup-error", "tools", "tools-empty", "tools-long", "consent", "consent-empty", "consent-long", "result", "result-empty", "result-long", "remove", "removed", "removed-empty", "removed-long", "usage", "usage-empty", "usage-long", "usage-huge-day", "usage-no-cost", "usage-silent", "status", "status-empty", "status-long", "status-silent", "status-key-rejected", "settings", "settings-empty", "settings-long", "sent", "sent-long", "sent-empty", "sent-detail", "sent-filtered", "sent-pick-date", "sent-pick-tool", "sent-pick-account", "sent-pick-project", "sent-pick-none"]
+    let sizes: Vec<(str, f32, f32)> = [("", 900.0, 640.0), ("-720", 720.0, 520.0), ("-1300", 1300.0, 850.0)]
+    let themes: Vec<(str, Theme)> = [("", .Light), ("-dark", .Dark)]
+    for name in names {
+        for (suffix, w, h) in sizes {
+            for (tail, theme) in themes {
+                let file = "$name$suffix$tail.png"
+                if file.contains(only) {
+                    let s = shot_state(name)
+                    s.theme = theme
+                    assert shoot(move s, w, h, "$folder/$file")
+                }
+            }
+        }
+    }
+}
+
+fn act(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    cmds
+}
+
+fn paint(s: State, mut v: ui.View<Msg>) {
+    draw(0u8, s, mut v)
+}
+
+fn column_key(name: str) -> ui.Id {
+    ui.key("page").child("layer").child("app").child("main").child("sent").child("center").child("column").child("filterbox").child("filters").child(name)
+}
+
+test "pickers open, choose, type and close" {
+    let w = ui.Scene.open<Msg>(1024, 900.0, 640.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let text = ui.OutlineText {}
+    let s = sample(.Sent)
+    let _ = w.step_with(s, mut sh, text, paint)
+
+    w.input_with(mut s, .Activate { id: column_key("tool").child("trigger").child("open") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.picker == .Some(.Tool)
+
+    w.input_with(mut s, .Key { key: ui.KeyIn.Escape }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.picker == .None
+
+    w.input_with(mut s, .Activate { id: column_key("date").child("trigger").child("open") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.picker == .Some(.Date)
+    w.input_with(mut s, .Down { x: 860.0, y: 600.0 }, paint, act)
+    w.input_with(mut s, .Up { x: 860.0, y: 600.0 }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.picker == .None
+    assert s.open == .None
+
+    w.input_with(mut s, .Focus { id: column_key("account").child("input") }, paint, act)
+    w.input_with(mut s, .Commit { text: "DEV" }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.filters.account == "DEV"
+    assert s.picker == .Some(.Account)
+    w.input_with(mut s, .Commit { text: "@" }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.filters.account == "DEV@"
+    w.input_with(mut s, .Key { key: ui.KeyIn.Escape }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.picker == .None
+
+    w.input_with(mut s, .Activate { id: column_key("tool").child("trigger").child("open") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    w.input_with(mut s, .Down { x: 440.0, y: 212.0 }, paint, act)
+    w.input_with(mut s, .Up { x: 440.0, y: 212.0 }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.picker == .None
+    assert s.filters.tool == "Claude Code"
+    assert s.open == .None
+}
+
+test "sidebar and settings lead to each screen and removal asks first" {
+    let w = ui.Scene.open<Msg>(1024, 900.0, 640.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let text = ui.OutlineText {}
+    let s = sample(.Usage)
+    let _ = w.step_with(s, mut sh, text, paint)
+    let app = ui.key("page").child("app")
+    let side = app.child("side")
+
+    w.input_with(mut s, .Activate { id: side.child("connection").child("open") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.screen == .Status
+
+    w.input_with(mut s, .Activate { id: side.child("settings").child("open") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.screen == .Settings
+
+    let page = app.child("main").child("settings").child("center").child("column")
+    w.input_with(mut s, .Activate { id: page.child("appearance").child("line").child("theme").child("dark") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.theme == .Dark
+
+    w.input_with(mut s, .Activate { id: page.child("remove").child("actions").child("open") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.screen == .Remove
+    assert s.busy.is_empty()
+
+    let confirm = app.child("main").child("remove").child("center").child("column").child("card").child("actions")
+    w.input_with(mut s, .Activate { id: confirm.child("no") }, paint, act)
+    let _ = w.step_with(s, mut sh, text, paint)
+    assert s.screen == .Settings
+}
+
+test "connection line names the state" {
+    let s = State {}
+    let (word, _) = connection(s)
+    assert word == "Connecting"
+    s.silent = true
+    let (word, _) = connection(s)
+    assert word == "Offline"
+    let (word, _) = connection(sample(.Usage))
+    assert word == "Tracking"
+    s.status = .Some(LocalStatus { state: "key_rejected", user: .None, last_sent_at: .None, queued: .None, sent_today: .None, discarded: .None, accounts: [], profiles: [] })
+    let (word, _) = connection(s)
+    assert word == "Key rejected"
+}
+
+test "every screen renders" {
+    provide { std.sys.Host } {
+        provide { ui.WindowHost } {
+            let screens: Vec<Screen> = [.Setup, .Tools, .Consent, .Result, .Status, .Sent, .Remove, .Removed, .Usage, .Settings]
+            let tmp = std.r#test.TempDir.new()?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let path = tmp.join("layar.png")?
+            for screen in screens {
+                assert shoot(sample(screen), 900.0, 640.0, path)
+            }
+            if std.sys.Env.var("TRACKER_SHOTS") is .Some(folder) {
+                gallery(folder, std.sys.Env.var("TRACKER_ONLY") ?? "")
+            }
+        }
+    }
+}
+
+test "numbers are grouped, words are not" {
+    assert grouped("5") == "5"
+    assert grouped("1284") == "1,284"
+    assert grouped("1204332") == "1,204,332"
+    assert grouped(MISSING) == MISSING
+}

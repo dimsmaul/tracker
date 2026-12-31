@@ -1,0 +1,28 @@
+namespace c
+
+@derive(sql.Row)
+struct Item {
+    id: i64
+    body: str
+}
+
+fn write() needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open("queue.db", sql.sqlite.OpenOptions {}) } {
+        sql.exec_script("CREATE TABLE IF NOT EXISTS queue (id INTEGER PRIMARY KEY, body TEXT NOT NULL); DELETE FROM queue")?
+        let n = sql.exec("INSERT INTO queue (id, body) VALUES (?, ?)", [.Int(1), .Text("hello sqlite")])?
+        assert n == 1
+    }
+}
+
+fn read() -> Vec<Item> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
+    provide { sql.sqlite.Open("queue.db", sql.sqlite.OpenOptions {}) } {
+        sql.query_as<Item>("SELECT id, body FROM queue ORDER BY id", [])?
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    write()?
+    for item in read()? {
+        std.sys.Stdio.write_out("row ${item.id}: ${item.body}\n")?
+    }
+}

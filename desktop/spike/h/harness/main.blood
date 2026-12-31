@@ -1,0 +1,14 @@
+namespace tracker.harness
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, std.sys.Stdio } {
+    provide { tls.awslc.Sys } {
+        provide { ui.desktop.CredentialHost.Memory, tls.awslc.Live, std.tasks.PoolTasks } {
+            try {
+                tracker.setup.save_key(std.sys.Env.var("TRACKER_TEST_KEY") ?? "")?
+            } catch {
+                _ => return 1
+            }
+            tracker.background.start()
+        }
+    }
+}

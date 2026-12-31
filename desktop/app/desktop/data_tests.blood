@@ -1,0 +1,112 @@
+namespace tracker.desktop
+
+test "match needs tool and account together" {
+    let accounts: Vec<Account> = [Account { tool: "codex", account: "ai@kantor.example" }]
+    let mine: Option<str> = .Some("ai@kantor.example")
+    let other: Option<str> = .Some("saya@rumah.example")
+    let none: Option<str> = .None
+    assert match_label(true, "logged_in", "codex", mine, accounts) == "Tracked"
+    assert match_label(true, "logged_in", "claude_code", mine, accounts) == "Account not registered"
+    assert match_label(true, "logged_in", "codex", other, accounts) == "Account not registered"
+    assert match_label(true, "logged_out", "codex", none, accounts) == "Not signed in"
+    assert match_label(true, "no_account", "codex", none, accounts) == "Account not readable"
+    assert match_label(true, "unknown", "codex", none, accounts) == "Account not readable"
+    assert match_label(false, "logged_in", "kimi", mine, accounts) == "Not supported yet"
+}
+
+test "times are WIB" {
+    let late: Option<str> = .Some("2026-12-31T20:05:00.000Z")
+    let bad: Option<str> = .Some("kemarin")
+    let none: Option<str> = .None
+    assert wib(late) == "2027-01-01 03:05 WIB"
+    assert wib(bad) == MISSING
+    assert wib(none) == MISSING
+}
+
+fn sample_item(body: str) -> Item {
+    Item { cursor: 1, status: "sent", sent_at: .None, body: body.clone() }
+}
+
+test "missing values are never zero" {
+    let row = row_from(sample_item(r#"{"kind":"request","tool":"codex","account":"ai@kantor.example","occurred_at":"2026-12-31T07:02:00.000Z","request":{"tokens_input":null,"tokens_output":5,"cost_usd_estimate":null},"project":null,"content":null,"activity":null}"#))
+    assert row_tokens(row) == MISSING
+    assert row_project(row) == MISSING
+    let lines = detail_lines(row)
+    assert lines.contains("Input tokens: Not available")
+    assert lines.contains("Output tokens: 5")
+    assert lines.contains("Cost: Not available")
+    assert lines.contains("Chat content: Not available")
+    assert lines.contains(row.body)
+}
+
+test "unreadable body keeps the original text" {
+    let row = row_from(sample_item("bukan json"))
+    assert row_time(row) == MISSING
+    assert detail_lines(row).contains("bukan json")
+}
+
+test "filters" {
+    let row = row_from(sample_item(r#"{"tool":"claude_code","account":"dev@kantor.example","occurred_at":"2026-12-31T07:02:00.000Z","project":{"name":"api-kantor"}}"#))
+    assert row_matches(row, Filters {})
+    assert row_matches(row, Filters { date: "2026-12-31", tool: "claude", account: "DEV@", project: "api" })
+    assert !row_matches(row, Filters { date: "2027-01-01" })
+    assert !row_matches(row, Filters { tool: "codex" })
+    assert !row_matches(row, Filters { account: "ai@" })
+    assert !row_matches(row, Filters { project: "web" })
+}
+
+fn dated(at: str, tool: str, account: str, project: str) -> Row {
+    let item = Event { kind: .None, tool: .Some(tool.clone()), tool_version: .None, account: .Some(account.clone()), session_id: .None, occurred_at: .Some(at.clone()), request: .None, project: .Some(Project { name: .Some(project.clone()), path: .None, repo: .None, branch: .None }), content: .None, activity: .None }
+    row_from(sample_item(std.json.encode(item)))
+}
+
+fn labels(list: Vec<Choice>) -> Vec<str> {
+    [c.label.clone() for c in list]
+}
+
+test "picker options come from the loaded rows" {
+    let rows: Vec<Row> = []
+    rows.push(dated("2026-12-28T07:00:00.000Z", "codex", "ai@kantor.example", "web"))
+    rows.push(dated("2026-12-31T07:00:00.000Z", "claude_code", "Dev@kantor.example", "api-web"))
+    rows.push(dated("2026-12-31T08:00:00.000Z", "codex", "ai@kantor.example", "web"))
+    rows.push(row_from(sample_item("bukan json")))
+
+    let dates = labels(choices(rows, .Date, Filters {}, "2026-12-31", "2026-12-30"))
+    assert std.text.join(dates, ",") == "All dates,Today,Yesterday,2026-12-28"
+    let tools = labels(choices(rows, .Tool, Filters {}, "", ""))
+    assert std.text.join(tools, ",") == "All tools,Claude Code,Codex"
+    let accounts = labels(choices(rows, .Account, Filters { account: " DEV " }, "", ""))
+    assert std.text.join(accounts, ",") == "Dev@kantor.example"
+    let projects = labels(choices(rows, .Project, Filters { project: "WEB" }, "", ""))
+    assert std.text.join(projects, ",") == "api-web,web"
+    assert choices(rows, .Project, Filters { project: "nope" }, "", "").is_empty()
+
+    for i in 0..12 {
+        let name = "proyek-$i"
+        rows.push(dated("2026-12-20T07:00:00.000Z", "codex", "ai@kantor.example", name))
+    }
+    assert choices(rows, .Project, Filters {}, "", "").len() == 8
+}
+
+test "date button names the chosen day" {
+    assert date_label("", "2026-12-31", "2026-12-30") == "All dates"
+    assert date_label("2026-12-31", "2026-12-31", "2026-12-30") == "Today"
+    assert date_label("2026-12-30", "2026-12-31", "2026-12-30") == "Yesterday"
+    assert date_label("2026-12-01", "2026-12-31", "2026-12-30") == "2026-12-01"
+}
+
+test "wrapping keeps every character" {
+    let parts = wrap_text("abcdefghij", 4)
+    assert parts.len() == 3
+    assert std.text.join(parts, "") == "abcdefghij"
+}
+
+test "addresses" {
+    assert url_allowed("https://tracker.kantor.example")
+    assert url_allowed("http://127.0.0.1:8080")
+    assert url_allowed("http://localhost")
+    assert !url_allowed("http://tracker.kantor.example")
+    assert !url_allowed("http://localhost.evil.example")
+    assert !url_allowed("https://user@tracker.kantor.example")
+    assert !url_allowed("tracker.kantor.example")
+}

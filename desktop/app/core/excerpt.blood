@@ -1,0 +1,41 @@
+namespace tracker.core
+
+pub struct Call {
+    id: str
+    name: str
+    input: Option<str> = .None
+    output: Option<str> = .None
+    failed: Option<bool> = .None
+}
+
+pub struct Excerpt {
+    found: bool = false
+    proven: bool = true
+    cwd: Option<str> = .None
+    branch: Option<str> = .None
+    repo: Option<str> = .None
+    prompt: Option<str> = .None
+    response: Option<str> = .None
+    completed_at: Option<i64> = .None
+    calls: Vec<Call> = []
+}
+
+pub fn append_text(current: Option<str>, more: str) -> Option<str> {
+    if current is .Some(c) {
+        return .Some("${c}\n${more}")
+    }
+    .Some(more.clone())
+}
+
+pub fn blocks_text(v: std.json.Value) -> Option<str> {
+    if v.is_str() {
+        return v.as_str()
+    }
+    let out: Option<str> = .None
+    for i in 0..v.len() {
+        let .Some(block) = v.at_view(i) else { continue }
+        let .Some(t) = field(block, "text") else { continue }
+        out = append_text(out, t)
+    }
+    out
+}

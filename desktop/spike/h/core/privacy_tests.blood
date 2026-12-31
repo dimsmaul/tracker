@@ -1,0 +1,332 @@
+namespace tracker.core
+
+fn fixture(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("fixtures/${path}")?
+}
+
+fn at(clock: str) -> i64 {
+    parse_ms("2026-12-31T${clock}Z") ?? 0
+}
+
+fn accounts(tool: str, account: str) -> str {
+    "{\"accounts\":[{\"tool\":\"${tool}\",\"account\":\"${account}\",\"registered_at\":\"2026-12-31T00:00:00Z\"}]}"
+}
+
+fn tracker_for(tool: str, dir: str, account: str) -> Collector needs { sql.Db } fails { sql.Error } {
+    store_init()?
+    let c = Collector.new()
+    let _ = c.load_config(accounts(tool, account), at("16:00:00"))?
+    c.observe_login(tool, dir, .Some(account.clone()), at("16:50:00"))
+    c
+}
+
+fn put_claude(dir: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${dir}/projects/-work")?
+    std.sys.write_text("${dir}/projects/-work/1b47eb74-9139-4e05-95e0-1eb290fabd8f.jsonl", text)?
+}
+
+fn put_codex(dir: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${dir}/sessions/2026/12/31")?
+    std.sys.write_text("${dir}/sessions/2026/12/31/rollout-2026-12-31T23-52-25-01a2cd04-6019-7713-9c2f-ef668ebd25bf.jsonl", text)?
+}
+
+fn dump() -> str needs { sql.Db } fails { sql.Error } {
+    let out = ""
+    for r in store_history()? {
+        out.push(r.account)
+        out.push(r.body)
+    }
+    out
+}
+
+fn count() -> u64 needs { sql.Db } fails { sql.Error } {
+    store_history()?.len()
+}
+
+fn assert_absent(private: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    let all = dump()?
+    for p in private {
+        assert !all.contains(p)
+    }
+}
+
+test "clean claude session: numbers, project, content and event id" {
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/logs.json")? }
+    let file = provide { std.sys.SystemFs } { fixture("claude_code/session.jsonl")? }
+    provide { std.sys.MemFs } {
+        put_claude("/p", file)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.logs("claude_code", "/p", logs, at("16:51:30"))
+            c.tick(at("16:51:30"))?
+            assert count()? == 0
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert count()? == 3
+            let all = dump()?
+            assert all.contains("be3401ccf6d594898bb31b3b934e6fda36c63988a718e34c7395f071b1d949c5")
+            assert all.contains("Read note.txt and reply with the color only")
+            assert all.contains(r#""response":"blue""#)
+            assert all.contains(r#""name":"api-kantor""#)
+            assert all.contains(r#""tokens_reasoning":null"#)
+        }
+    }
+}
+
+test "clean codex session attaches the turn to its last request" {
+    let logs = provide { std.sys.SystemFs } { fixture("codex/logs.json")? }
+    let file = provide { std.sys.SystemFs } { fixture("codex/session.jsonl")? }
+    provide { std.sys.MemFs } {
+        put_codex("/c", file)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("codex", "/c", "ai@kantor.example")?
+            c.logs("codex", "/c", logs, at("16:52:38"))
+            c.observe_login("codex", "/c", .Some("ai@kantor.example"), at("16:53:00"))
+            c.tick(at("16:53:00"))?
+            assert count()? == 3
+            let all = dump()?
+            assert all.contains("Run cat note.txt, then reply with the color only")
+            assert all.contains(r#""response":"blue""#)
+            assert all.contains(r#""tokens_input":105"#)
+        }
+    }
+}
+
+test "case 1: unregistered account leaves nothing" {
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/handmade_unregistered_email_logs.json")? }
+    let file = provide { std.sys.SystemFs } { fixture("claude_code/session.jsonl")? }.replace("/work/api-kantor", "/work/project-rahasia")
+    provide { std.sys.MemFs } {
+        put_claude("/p", file)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.observe_login("claude_code", "/p", .Some("orang@pribadi.example"), at("16:51:00"))
+            c.logs("claude_code", "/p", logs, at("16:51:30"))
+            c.observe_login("claude_code", "/p", .Some("orang@pribadi.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert count()? == 0
+            assert_absent(["project-rahasia", "pribadi", "req_011Cia9d5s"])?
+        }
+    }
+}
+
+test "case 2: switching to personal records only the office requests" {
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/handmade_one_session_two_emails_logs.json")? }
+    let file = provide { std.sys.SystemFs } { fixture("claude_code/session.jsonl")? }
+    provide { std.sys.MemFs } {
+        put_claude("/p", file)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.logs("claude_code", "/p", logs, at("16:51:40"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:51:40"))
+            c.tick(at("16:51:40"))?
+            assert count()? == 1
+            assert_absent(["pribadi", "req_011Cia9d5s", "blue"])?
+        }
+    }
+}
+
+test "case 2: account switch in the middle of a request drops it" {
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/logs.json")? }
+    provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.observe_login("claude_code", "/p", .Some("orang@pribadi.example"), at("16:51:28"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:51:29"))
+            c.logs("claude_code", "/p", logs, at("16:51:30"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert count()? == 0
+            assert_absent(["api-kantor", "req_011"])?
+        }
+    }
+}
+
+test "case 3: session resumed from an unregistered account sends no content" {
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/logs.json")? }
+    let old = r#"{"type":"user","promptId":"old-prompt","message":{"role":"user","content":"RAHASIA-LAMA"},"cwd":"/work/api-kantor"}"#
+    let answer = r#"{"type":"assistant","requestId":"req_old","message":{"model":"claude-x","content":[{"type":"text","text":"RAHASIA-JAWABAN"}]},"cwd":"/work/api-kantor"}"#
+    let file = provide { std.sys.SystemFs } { fixture("claude_code/session.jsonl")? }
+    let joined = "${old}\n${answer}\n${file}"
+    provide { std.sys.MemFs } {
+        put_claude("/p", joined)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.logs("claude_code", "/p", logs, at("16:51:30"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert count()? == 3
+            assert dump()?.contains("api-kantor")
+            assert_absent(["RAHASIA", "Read note.txt and reply", r#""response":"blue""#])?
+        }
+    }
+}
+
+test "case 3: codex history the tracker never saw sends no content" {
+    let logs = provide { std.sys.SystemFs } { fixture("codex/logs.json")? }
+    let old = r#"{"timestamp":"2026-12-31T10:00:00.000Z","type":"event_msg","payload":{"type":"task_started","turn_id":"old","trace_id":"oldtrace"}}"#
+    let file = provide { std.sys.SystemFs } { fixture("codex/session.jsonl")? }
+    let joined = "${old}\n${file}"
+    provide { std.sys.MemFs } {
+        put_codex("/c", joined)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("codex", "/c", "ai@kantor.example")?
+            c.logs("codex", "/c", logs, at("16:52:38"))
+            c.observe_login("codex", "/c", .Some("ai@kantor.example"), at("16:53:00"))
+            c.tick(at("16:53:00"))?
+            assert count()? == 3
+            assert_absent(["Run cat note.txt", r#""response":"blue""#])?
+        }
+    }
+}
+
+test "codex still labelled with the old account after a switch records nothing" {
+    let logs = provide { std.sys.SystemFs } { fixture("codex/logs.json")? }
+    provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("codex", "/c", "ai@kantor.example")?
+            c.observe_login("codex", "/c", .Some("orang@pribadi.example"), at("16:52:00"))
+            c.logs("codex", "/c", logs, at("16:52:38"))
+            c.observe_login("codex", "/c", .Some("orang@pribadi.example"), at("16:53:00"))
+            c.tick(at("16:53:00"))?
+            assert count()? == 0
+            assert_absent(["pribadi", "kantor", "note.txt"])?
+        }
+    }
+}
+
+test "case 4: two profiles with different accounts do not mix" {
+    let office = provide { std.sys.SystemFs } { fixture("claude_code/logs.json")? }
+    let personal = provide { std.sys.SystemFs } { fixture("claude_code/handmade_unregistered_email_logs.json")? }.replace("1b47eb74", "99999999").replace("req_011", "req_pribadi")
+    provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/kantor", "ai@kantor.example")?
+            c.observe_login("claude_code", "/rumah", .Some("orang@pribadi.example"), at("16:50:00"))
+            c.logs("claude_code", "/kantor", office, at("16:51:30"))
+            c.logs("claude_code", "/rumah", personal, at("16:51:30"))
+            c.observe_login("claude_code", "/kantor", .Some("ai@kantor.example"), at("16:52:00"))
+            c.observe_login("claude_code", "/rumah", .Some("orang@pribadi.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert count()? == 3
+            assert_absent(["pribadi", "99999999"])?
+        }
+    }
+}
+
+test "case 5: api key login without email records nothing" {
+    let claude = provide { std.sys.SystemFs } { fixture("claude_code/handmade_missing_email_logs.json")? }
+    let codex = provide { std.sys.SystemFs } { fixture("codex/handmade_missing_email_logs.json")? }
+    provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.observe_login("codex", "/c", .None, at("16:50:00"))
+            c.logs("claude_code", "/p", claude, at("16:53:00"))
+            c.logs("codex", "/c", codex, at("16:53:00"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:53:00"))
+            c.tick(at("16:53:00"))?
+            assert count()? == 0
+            assert_absent(["req_011", "01a2cd04"])?
+        }
+    }
+}
+
+test "same account registered for one tool only" {
+    let logs = provide { std.sys.SystemFs } { fixture("codex/logs.json")? }
+    provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/c", "ai@kantor.example")?
+            c.observe_login("codex", "/c", .Some("ai@kantor.example"), at("16:50:00"))
+            c.logs("codex", "/c", logs, at("16:52:38"))
+            c.observe_login("codex", "/c", .Some("ai@kantor.example"), at("16:53:00"))
+            c.tick(at("16:53:00"))?
+            assert count()? == 0
+            assert_absent(["kantor", "01a2cd04"])?
+        }
+    }
+}
+
+test "case 6: old session files and data from before registration stay local" {
+    let file = provide { std.sys.SystemFs } { fixture("claude_code/session.jsonl")? }
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/logs.json")? }
+    provide { std.sys.MemFs } {
+        put_claude("/p", file)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.tick(at("16:52:00"))?
+            assert count()? == 0
+            let late = accounts("claude_code", "ai@kantor.example").replace("2026-12-31T00:00:00Z", "2026-12-31T17:00:00Z")
+            let _ = c.load_config(late, at("16:52:00"))?
+            c.logs("claude_code", "/p", logs, at("16:52:00"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:53:00"))
+            c.tick(at("16:53:00"))?
+            assert count()? == 0
+            assert_absent(["api-kantor", "note.txt"])?
+        }
+    }
+}
+
+test "case 7: revoking the account removes its queue and history" {
+    let logs = provide { std.sys.SystemFs } { fixture("claude_code/logs.json")? }
+    let file = provide { std.sys.SystemFs } { fixture("claude_code/session.jsonl")? }
+    provide { std.sys.MemFs } {
+        put_claude("/p", file)?
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.logs("claude_code", "/p", logs, at("16:51:30"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert store_batch()?.len() == 3
+            assert store_sent(2u64, .None)?.next.is_some()
+            let _ = c.load_config("{\"accounts\":[]}", at("16:53:00"))?
+            assert store_batch()?.len() == 0
+            assert_absent(["kantor", "note.txt"])?
+        }
+    }
+}
+
+fn residue(path: str, marker: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for p in [path.clone(), "${path}-wal", "${path}-journal"] {
+        if std.sys.Fs.exists(p)? && std.text.from_utf8_lossy(std.sys.Fs.read(p)?).contains(marker) {
+            return true
+        }
+    }
+    false
+}
+
+test "store: existing folder and database are tightened, deleted rows leave no bytes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.test.TempDir.with_prefix("tracker")?
+        defer std.test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/app"
+        std.sys.Fs.create_dir_mode(dir, 493u32)?
+        std.sys.write_text("${dir}/tracker.db", "")?
+        let path = prepare_store(dir)?
+        assert std.sys.Fs.stat(dir)?.mode & 511u16 == 448u16
+        assert std.sys.Fs.stat(path)?.mode & 511u16 == 384u16
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Open(path, sql.sqlite.OpenOptions {}) } {
+            store_init()?
+            let _ = sql.exec("INSERT INTO events (id, tool, account, occurred_ms, created_ms, sent_ms, status, body) VALUES ('1', 't', 'a', 0, 0, 0, 'queued', 'penanda-hapus')", [])?
+            assert residue(path, "penanda-hapus")?
+            store_purge(at("16:00:00"))?
+            assert !residue(path, "penanda-hapus")?
+        }
+    }
+}
+
+test "metrics, malformed input and purge" {
+    let metrics = provide { std.sys.SystemFs } { fixture("claude_code/metrics.json")? }
+    assert decode_logs(.ClaudeCode, "p", "{not json").is_empty()
+    assert decode_logs(.Codex, "p", r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[1,{"attributes":7}]}]}]}"#).is_empty()
+    assert !decode_metrics("p", metrics).is_empty()
+    provide { std.sys.MemFs } {
+        provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+            let c = tracker_for("claude_code", "/p", "ai@kantor.example")?
+            c.metrics("claude_code", "/p", metrics, at("16:52:00"))
+            c.observe_login("claude_code", "/p", .Some("ai@kantor.example"), at("16:52:00"))
+            c.tick(at("16:52:00"))?
+            assert count()? > 0
+            assert dump()?.contains(r#""metric":"active_seconds""#)
+            store_purge(at("16:52:00") + 604800000)?
+            assert count()? == 0
+        }
+    }
+}

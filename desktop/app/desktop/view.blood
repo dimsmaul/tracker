@@ -1,0 +1,1212 @@
+namespace tracker.desktop
+
+const SIDEBAR_W: f32 = 200.0
+
+@derive(Copy, Eq)
+pub enum Tone {
+    Ok
+    Warn
+    Bad
+    Neutral
+}
+
+@derive(Copy, Eq)
+pub enum Look {
+    Primary
+    Secondary
+    Danger
+}
+
+pub struct Entry {
+    pub kind: u8
+    pub label: str
+    pub value: str
+}
+
+fn rgb(c: u32) -> ui.Color {
+    ui.Color.from_rgb(c, 1.0)
+}
+
+fn body_font() -> ui.Font {
+    ui.Font.sized(13.0, ui.FACE_REGULAR)
+}
+
+fn medium_font() -> ui.Font {
+    ui.Font.sized(13.0, ui.FACE_MEDIUM)
+}
+
+fn caption_font() -> ui.Font {
+    ui.Font.sized(12.0, ui.FACE_REGULAR)
+}
+
+fn section_font() -> ui.Font {
+    ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+}
+
+fn title_font() -> ui.Font {
+    ui.Font.sized(22.0, ui.FACE_SEMIBOLD)
+}
+
+fn txt(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: u32) {
+    let st = v.style(ui.Style { font: font, color: .Some(rgb(color)) })
+    v.text(key, text, st)
+}
+
+fn body(p: Palette, mut v: ui.View<Msg>, key: str, text: str) {
+    txt(mut v, key, text, body_font(), p.text)
+}
+
+fn caption(p: Palette, mut v: ui.View<Msg>, key: str, text: str) {
+    txt(mut v, key, text, caption_font(), p.muted)
+}
+
+fn centered(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, color: u32) {
+    let st = v.style(ui.Style { font: font, color: .Some(rgb(color)), text_align: .Some(.Center) })
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+pub fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, width: f32) -> str {
+    if v.measure_text(text, font) <= width {
+        return text.clone()
+    }
+    let end = text.len()
+    while end > 0 {
+        end = text.floor_char_boundary(end - 1)
+        let cut = text[0..end].clone()
+        cut.push("…")
+        if v.measure_text(cut, font) <= width {
+            return cut
+        }
+    }
+    "…"
+}
+
+pub fn grouped(number: str) -> str {
+    let n = number.len()
+    for i in 0..n {
+        if number.byte(i) < '0' || number.byte(i) > '9' {
+            return number.clone()
+        }
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < n {
+        if i > 0 && (n - i) % 3 == 0 {
+            out.push(",")
+        }
+        out.push(number[i..i + 1])
+        i += 1
+    }
+    out
+}
+
+fn surface(p: Palette, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(rgb(p.surface)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 10.0 })
+}
+
+fn card(p: Palette, mut v: ui.View<Msg>, key: str, gap: f32, inner: |mut ui.View<Msg>| -> ()) {
+    let st = surface(p, mut v)
+    v.col(key, ui.Box { style: st, gap: gap, pad: ui.Insets.all(16.0) }, inner)
+}
+
+fn divider(p: Palette, mut v: ui.View<Msg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(rgb(p.line)) })
+    v.rect(key, ui.Box { style: st, h: .Fixed { pt: 1.0 } })
+}
+
+fn tone_colors(p: Palette, tone: Tone) -> (u32, u32) {
+    match tone {
+        .Ok => (p.ok, p.ok_bg)
+        .Warn => (p.warn, p.warn_bg)
+        .Bad => (p.bad, p.bad_bg)
+        .Neutral => (p.muted, p.hover)
+    }
+}
+
+fn pill(p: Palette, mut v: ui.View<Msg>, key: str, text: str, tone: Tone) {
+    let (ink, bg) = tone_colors(p, tone)
+    let st = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 12.0 })
+    v.row(key, ui.Box { style: st, w: .Hug, pad: ui.Insets.xy(8.0, 4.0) }) { mut v =>
+        txt(mut v, "t", text, ui.Font.sized(12.0, ui.FACE_MEDIUM), ink)
+    }
+}
+
+fn notice(p: Palette, mut v: ui.View<Msg>, key: str, text: str, tone: Tone) {
+    let (ink, bg) = tone_colors(p, tone)
+    let st = v.style(ui.Style { bg: .Some(rgb(bg)), radius: 8.0 })
+    v.col(key, ui.Box { style: st, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        txt(mut v, "t", text, body_font(), ink)
+    }
+}
+
+fn button_style(p: Palette, mut v: ui.View<Msg>, look: Look) -> ui.StyleId {
+    let base = ui.Style { radius: 7.0, pad: ui.Insets.xy(16.0, 8.0), font: medium_font(), text_align: .Some(.Center) }
+    let st = match look {
+        .Primary => ui.Style { bg: .Some(rgb(p.primary)), hover_bg: .Some(rgb(p.primary_hover)), color: .Some(rgb(p.on_fill)), ..base }
+        .Secondary => ui.Style { bg: .Some(rgb(p.surface)), hover_bg: .Some(rgb(p.hover)), border: .Some(rgb(p.line)), border_w: 1.0, color: .Some(rgb(p.text)), ..base }
+        .Danger => ui.Style { bg: .Some(rgb(p.danger)), hover_bg: .Some(rgb(p.danger)), hover_opacity: .Some(0.86), color: .Some(rgb(p.on_fill)), ..base }
+    }
+    v.style(st)
+}
+
+fn button(p: Palette, mut v: ui.View<Msg>, key: str, label: str, look: Look, move msg: Msg) {
+    let st = button_style(p, mut v, look)
+    v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, st, move msg)
+}
+
+fn field(p: Palette, mut v: ui.View<Msg>, key: str, hint: str, value: str, send: |move str| -> Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(p.surface))
+        border: .Some(rgb(p.line))
+        hover_border: .Some(rgb(p.line))
+        pressed_border: .Some(rgb(p.accent))
+        border_w: 1.0
+        radius: 7.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        font: body_font()
+    })
+    v.field(key, hint, value, ui.FieldSpec { h: .Fixed { pt: 36.0 }, style: st }, send)
+}
+
+fn state_label(state: str) -> str {
+    match state {
+        "running" => "Running"
+        "key_rejected" => "Key rejected by cloud"
+        "config_expired" => "Account list expired"
+        "cloud_unreachable" => "Cloud unreachable"
+        _ => MISSING.clone()
+    }
+}
+
+fn state_tone(state: str) -> Tone {
+    match state {
+        "running" => .Ok
+        "key_rejected" => .Bad
+        "config_expired" => .Warn
+        "cloud_unreachable" => .Warn
+        _ => .Neutral
+    }
+}
+
+fn state_advice(state: str) -> str {
+    match state {
+        "key_rejected" => "The cloud rejected this laptop's key. Ask your office admin for a new key, then remove this laptop in Settings and set up again."
+        "config_expired" => "The account list has expired. Connect this laptop to the internet so the list can update. If it stays, contact your office admin."
+        "cloud_unreachable" => "The cloud cannot be reached. Check this laptop's internet connection. If the internet works, contact your office admin."
+        _ => ""
+    }
+}
+
+pub fn counts_line(s: State) -> str {
+    let .Some(st) = s.status else {
+        return "Today: Not available"
+    }
+    let today = grouped(num_or_missing(st.sent_today))
+    let queued = grouped(num_or_missing(st.queued))
+    let discarded = grouped(num_or_missing(st.discarded))
+    "Today: $today sent, $queued queued, $discarded discarded"
+}
+
+fn entry(mut out: Vec<Entry>, label: str, value: str) {
+    out.push(Entry { kind: 0u8, label: label.clone(), value: value.clone() })
+}
+
+fn head(mut out: Vec<Entry>, label: str) {
+    out.push(Entry { kind: 1u8, label: label.clone(), value: "" })
+}
+
+pub fn detail_entries(row: Row) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    head(mut out, "Request")
+    entry(mut out, "Status", status_label(row.status))
+    if row.event is .Some(e) {
+        entry(mut out, "Time", wib(e.occurred_at))
+        entry(mut out, "Tool version", text_or_missing(e.tool_version))
+        entry(mut out, "Session", text_or_missing(e.session_id))
+        if e.request is .Some(r) {
+            entry(mut out, "Request ID", text_or_missing(r.request_id))
+            entry(mut out, "Model", text_or_missing(r.model))
+            entry(mut out, "Provider", text_or_missing(r.provider))
+            entry(mut out, "Input tokens", grouped(num_or_missing(r.tokens_input)))
+            entry(mut out, "Output tokens", grouped(num_or_missing(r.tokens_output)))
+            entry(mut out, "Cache read tokens", grouped(num_or_missing(r.tokens_cache_read)))
+            entry(mut out, "Cache write tokens", grouped(num_or_missing(r.tokens_cache_write)))
+            entry(mut out, "Reasoning tokens", grouped(num_or_missing(r.tokens_reasoning)))
+            entry(mut out, "Cost", cost_text(r.cost_usd_estimate))
+            entry(mut out, "Duration (ms)", num_or_missing(r.duration_ms))
+            entry(mut out, "Time to first token (ms)", num_or_missing(r.ttft_ms))
+            entry(mut out, "Request result", text_or_missing(r.status))
+            entry(mut out, "Error", value_or_missing(r.error))
+            entry(mut out, "Attempt", num_or_missing(r.attempt))
+            entry(mut out, "Reasoning effort", text_or_missing(r.reasoning_effort))
+            entry(mut out, "Service tier", text_or_missing(r.service_tier))
+        }
+        if e.activity is .Some(a) {
+            head(mut out, "Activity")
+            entry(mut out, "Activity", text_or_missing(a.metric))
+            let value = match a.value {
+                .Some(n) => "$n"
+                .None => MISSING.clone()
+            }
+            entry(mut out, "Value", value)
+            entry(mut out, "Started", wib(a.window_start))
+        }
+        head(mut out, "Project")
+        if e.project is .Some(p) {
+            entry(mut out, "Project", text_or_missing(p.name))
+            entry(mut out, "Path", text_or_missing(p.path))
+            entry(mut out, "Repo", text_or_missing(p.repo))
+            entry(mut out, "Branch", text_or_missing(p.branch))
+        } else {
+            entry(mut out, "Project", MISSING)
+        }
+        head(mut out, "Chat content")
+        if e.content is .Some(c) {
+            entry(mut out, "Chat content", "included")
+            entry(mut out, "Prompt", text_or_missing(c.prompt))
+            entry(mut out, "Answer", text_or_missing(c.response))
+            if c.tools is .Some(tools) {
+                for t in tools {
+                    let name = text_or_missing(t.name)
+                    let success = match t.success {
+                        .Some(ok) => if ok { "succeeded" } else { "failed" }
+                        .None => "Not available"
+                    }
+                    let duration = num_or_missing(t.duration_ms)
+                    entry(mut out, "Tool used", "$name, $success, duration (ms): $duration")
+                    entry(mut out, "Tool input", value_or_missing(t.input))
+                    entry(mut out, "Tool output", value_or_missing(t.output))
+                }
+            }
+        } else {
+            entry(mut out, "Chat content", MISSING)
+        }
+    }
+    head(mut out, "Original data (JSON)")
+    out.push(Entry { kind: 2u8, label: "", value: row.body.clone() })
+    out
+}
+
+pub fn detail_lines(row: Row) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in detail_entries(row) {
+        if e.kind == 0u8 {
+            let label = e.label.clone()
+            let value = e.value.clone()
+            out.push("$label: $value")
+        } else if e.kind == 1u8 {
+            out.push(e.label.clone())
+        } else {
+            out.push(e.value.clone())
+        }
+    }
+    out
+}
+
+fn wrapped_entries(row: Row, value_chars: u64, json_chars: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for e in detail_entries(row) {
+        if e.kind == 1u8 {
+            out.push(Entry { kind: 1u8, label: e.label.clone(), value: "" })
+            continue
+        }
+        let parts = wrap_text(e.value, if e.kind == 0u8 { value_chars } else { json_chars })
+        for i in 0..parts.len() {
+            let label = if i == 0 { e.label.clone() } else { "" }
+            out.push(Entry { kind: e.kind, label: label, value: parts[i].clone() })
+        }
+    }
+    out
+}
+
+fn page_title(p: Palette, mut v: ui.View<Msg>, title: str, subtitle: str, width: f32) {
+    v.col("top", ui.Box { w: .Fixed { pt: width }, gap: 4.0 }) { mut v =>
+        txt(mut v, "title", title, title_font(), p.text)
+        if !subtitle.is_empty() {
+            txt(mut v, "sub", subtitle, body_font(), p.muted)
+        }
+    }
+}
+
+fn heading(p: Palette, mut v: ui.View<Msg>, step: str, title: str) {
+    v.col("head", ui.Box { gap: 4.0 }) { mut v =>
+        if !step.is_empty() {
+            caption(p, mut v, "step", step)
+        }
+        txt(mut v, "title", title, title_font(), p.text)
+    }
+}
+
+fn draw_setup(p: Palette, s: State, mut v: ui.View<Msg>) {
+    v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
+        let st = surface(p, mut v)
+        v.col("card", ui.Box { style: st, w: .Fixed { pt: 400.0 }, gap: 16.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            mark(p, mut v, 40.0)
+            v.col("head", ui.Box { gap: 8.0 }) { mut v =>
+                txt(mut v, "title", "Connect this laptop", title_font(), p.text)
+                txt(mut v, "sub", "Enter the cloud address and key from your office admin.", body_font(), p.muted)
+            }
+            v.col("url_group", ui.Box { gap: 4.0 }) { mut v =>
+                caption(p, mut v, "url_label", "Cloud address")
+                field(p, mut v, "url", "https://tracker.example.com", s.url, { move value => Msg.Url(value) })
+            }
+            v.col("key_group", ui.Box { gap: 4.0 }) { mut v =>
+                caption(p, mut v, "key_label", "Key")
+                let hidden = mask(s.key)
+                field(p, mut v, "key", "Paste the key from your admin", hidden, { move value => Msg.Key(value) })
+            }
+            let st = button_style(p, mut v, .Primary)
+            v.button_box("setup", "Continue", .Fill, .Fixed { pt: 32.0 }, st, Msg.Setup)
+            if s.checking {
+                notice(p, mut v, "checking", "Checking the key with the cloud...", .Neutral)
+            } else if !s.error.is_empty() {
+                notice(p, mut v, "error", s.error, .Bad)
+            }
+        }
+    }
+}
+
+fn flow_width(mut v: ui.View<Msg>) -> f32 {
+    std.num.min<f32>(v.width() - 48.0, 560.0)
+}
+
+fn draw_tools(p: Palette, s: State, mut v: ui.View<Msg>) {
+    heading(p, mut v, "Step 1 of 3", "Tools on this laptop")
+    let user = s.user.clone()
+    txt(mut v, "user", "User: $user", body_font(), p.muted)
+    let width = flow_width(mut v) - 32.0
+    card(p, mut v, "card", 12.0) { mut v =>
+        if s.tools.is_empty() {
+            body(p, mut v, "none", "No tools detected.")
+        }
+        for i in 0..s.tools.len() {
+            v.col_ix(i, ui.Box { gap: 12.0 }) { mut v =>
+                if i > 0 {
+                    divider(p, mut v, "line")
+                }
+                tool_row(p, mut v, s.tools[i], s.accounts, is_installed(s, s.tools[i]), "Will be tracked", width)
+            }
+        }
+    }
+}
+
+fn tool_status(t: tracker.setup.ToolLogin, accounts: Vec<Account>, installed: bool, pending: str) -> (str, Tone) {
+    let matched = tool_match(t, accounts)
+    let label = if matched == "Tracked" && !installed { pending.clone() } else { matched.clone() }
+    let tone: Tone = if matched == "Tracked" && (installed || pending == "Will be tracked") { .Ok } else if matched == "Not supported yet" { .Neutral } else { .Warn }
+    (label, tone)
+}
+
+fn tool_info(p: Palette, mut v: ui.View<Msg>, t: tracker.setup.ToolLogin, width: f32) {
+    txt(mut v, "n", tool_label(t.tool), section_font(), p.text)
+    let account = match t.account {
+        .Some(a) => a.clone()
+        .None => "Account not available"
+    }
+    let shown = fit(mut v, account, body_font(), width)
+    body(p, mut v, "a", shown)
+    if t.tool == "claude_code" {
+        caption(p, mut v, "where", "Terminal, VS Code and desktop app")
+    }
+}
+
+fn tool_row(p: Palette, mut v: ui.View<Msg>, t: tracker.setup.ToolLogin, accounts: Vec<Account>, installed: bool, pending: str, width: f32) {
+    let (label, tone) = tool_status(t, accounts, installed, pending)
+    let info = width - ACTION_W - 16.0
+    v.row("tool", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+        v.col("name", ui.Box { w: .Fixed { pt: info }, gap: 4.0 }) { mut v =>
+            tool_info(p, mut v, t, info)
+        }
+        v.col("side", ui.Box { w: .Fixed { pt: ACTION_W }, align: .End }) { mut v =>
+            pill(p, mut v, "pill", label, tone)
+        }
+    }
+}
+
+fn group_row(p: Palette, mut v: ui.View<Msg>, key: str, label: str, detail: str) {
+    v.row(key, ui.Box { gap: 12.0 }) { mut v =>
+        v.col("l", ui.Box { w: .Fixed { pt: 112.0 } }) { mut v =>
+            txt(mut v, "t", label, medium_font(), p.text)
+        }
+        v.col("d", ui.Box {}) { mut v =>
+            txt(mut v, "t", detail, body_font(), p.muted)
+        }
+    }
+}
+
+fn draw_consent(p: Palette, s: State, mut v: ui.View<Msg>) {
+    heading(p, mut v, "Step 2 of 3", "Data that is recorded")
+    notice(p, mut v, "warn", "Office admins can read chat content. It is deleted from the server after 7 days.", .Warn)
+    card(p, mut v, "recorded", 8.0) { mut v =>
+        txt(mut v, "h", "What is recorded", section_font(), p.text)
+        caption(p, mut v, "sub", "From tools that use a registered account.")
+        group_row(p, mut v, "a", "Account", "Account, tool, model")
+        group_row(p, mut v, "b", "Usage", "Token counts, estimated cost, duration")
+        group_row(p, mut v, "c", "Project", "Project name, path, repo, branch")
+        group_row(p, mut v, "d", "Chat content", "Prompts, answers, tool input and output")
+        group_row(p, mut v, "e", "Activity", "Active time, lines changed, commits and pull requests")
+    }
+    card(p, mut v, "not_recorded", 8.0) { mut v =>
+        txt(mut v, "h", "What is not recorded", section_font(), p.text)
+        group_row(p, mut v, "a", "Other accounts", "Accounts that are not registered are not recorded.")
+    }
+    let chosen = chosen_profiles(s)
+    let width = flow_width(mut v) - 32.0
+    card(p, mut v, "chosen", 8.0) { mut v =>
+        txt(mut v, "h", "Tools that will be tracked", section_font(), p.text)
+        if chosen.is_empty() {
+            body(p, mut v, "none", "No tool will be tracked. Only the Background service is installed.")
+        }
+        for i in 0..chosen.len() {
+            v.col_ix(i, ui.Box { gap: 4.0 }) { mut v =>
+                txt(mut v, "n", tool_label(chosen[i].tool), medium_font(), p.text)
+                let dir = fit(mut v, chosen[i].dir, caption_font(), width)
+                caption(p, mut v, "d", dir)
+            }
+        }
+    }
+}
+
+fn draw_result(p: Palette, s: State, mut v: ui.View<Msg>) {
+    heading(p, mut v, "Step 3 of 3", "Installation result")
+    let width = flow_width(mut v) - 32.0
+    card(p, mut v, "card", 12.0) { mut v =>
+        if s.results.is_empty() {
+            body(p, mut v, "none", "No tool was changed.")
+        }
+        for i in 0..s.results.len() {
+            v.col_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                if i > 0 {
+                    divider(p, mut v, "line")
+                }
+                v.row("r", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    v.col("name", ui.Box { gap: 4.0 }) { mut v =>
+                        txt(mut v, "n", tool_label(s.results[i].tool), medium_font(), p.text)
+                        let dir = fit(mut v, s.results[i].dir, caption_font(), width - 110.0)
+                        caption(p, mut v, "d", dir)
+                    }
+                    if s.results[i].ok {
+                        pill(p, mut v, "pill", "Tracking on", .Ok)
+                    } else {
+                        pill(p, mut v, "pill", "Failed", .Bad)
+                    }
+                }
+                if s.results[i].ok {
+                    let name = tool_label(s.results[i].tool)
+                    body(p, mut v, "reopen", "Restart $name.")
+                } else {
+                    notice(p, mut v, "why", s.results[i].message, .Bad)
+                }
+            }
+        }
+    }
+}
+
+fn draw_removed(p: Palette, s: State, mut v: ui.View<Msg>) {
+    heading(p, mut v, "", "Removal result")
+    if s.failures.is_empty() {
+        notice(p, mut v, "ok", "Everything was removed.", .Ok)
+    } else {
+        card(p, mut v, "failures", 8.0) { mut v =>
+            txt(mut v, "h", "Some items could not be removed", section_font(), p.bad)
+            for i in 0..s.failures.len() {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    body(p, mut v, "f", s.failures[i])
+                }
+            }
+        }
+    }
+}
+
+fn flow(p: Palette, s: State, mut v: ui.View<Msg>, name: str) {
+    let width = flow_width(mut v)
+    v.col("flow", ui.Box { h: .Fill, align: .Center }) { mut v =>
+        v.spacer("top", .Fill, .Fixed { pt: 32.0 })
+        v.scroll(name, ui.Box { h: .Fill }) { mut v =>
+            v.col("center", ui.Box { align: .Center }) { mut v =>
+                v.col("column", ui.Box { w: .Fixed { pt: width }, gap: 12.0, pad: ui.Insets.xy(0.0, 8.0) }) { mut v =>
+                    match s.screen {
+                        .Tools => draw_tools(p, s, mut v)
+                        .Consent => draw_consent(p, s, mut v)
+                        .Result => draw_result(p, s, mut v)
+                        _ => draw_removed(p, s, mut v)
+                    }
+                }
+            }
+        }
+        v.row("actions", ui.Box { w: .Fixed { pt: width }, gap: 8.0, justify: .End, pad: ui.Insets.xy(0.0, 16.0) }) { mut v =>
+            match s.screen {
+                .Tools => {
+                    button(p, mut v, "cancel", "Cancel", .Secondary, Msg.Cancel)
+                    button(p, mut v, "next", "Continue", .Primary, Msg.ToConsent)
+                }
+                .Consent => {
+                    button(p, mut v, "cancel", "Cancel", .Secondary, Msg.Cancel)
+                    button(p, mut v, "agree", "Agree and install", .Primary, Msg.Agree)
+                }
+                _ => button(p, mut v, "done", "Done", .Primary, Msg.Done)
+            }
+        }
+    }
+}
+
+const ACTION_W: f32 = 152.0
+
+fn mark(p: Palette, mut v: ui.View<Msg>, size: f32) {
+    let st = v.style(ui.Style { bg: .Some(rgb(p.primary)), radius: 7.0 })
+    v.col("mark", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        v.system_symbol("i", "chart.bar.fill", size - 8.0, size / 2.0, 1u8, .Color { color: rgb(p.on_fill) })
+    }
+}
+
+fn nav_item(p: Palette, mut v: ui.View<Msg>, key: str, icon: str, label: str, selected: bool, move msg: Msg) {
+    v.stack(key, ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(rgb(if selected { p.accent_soft } else { p.surface }))
+            hover_bg: .Some(rgb(if selected { p.accent_soft } else { p.hover }))
+            color: .Some(rgb(if selected { p.accent } else { p.text }))
+            radius: 7.0
+            pad: ui.Insets { left: 40.0, top: 8.0, right: 8.0, bottom: 8.0 }
+            font: medium_font()
+            text_align: .Some(.Left)
+        })
+        v.button_box("open", label, .Fill, .Fill, st, move msg)
+        let inset = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+        v.row("icon", ui.Box { h: .Fill, align: .Center, style: inset }) { mut v =>
+            v.decorative()
+            v.system_symbol("i", icon, 16.0, 13.0, 1u8, .Color { color: rgb(if selected { p.accent } else { p.muted }) })
+        }
+    }
+}
+
+pub fn connection(s: State) -> (str, Tone) {
+    let .Some(st) = s.status else {
+        return if s.silent { ("Offline", .Bad) } else { ("Connecting", .Neutral) }
+    }
+    match st.state {
+        "running" => ("Tracking", .Ok)
+        "key_rejected" => ("Key rejected", .Bad)
+        "config_expired" => ("List expired", .Warn)
+        "cloud_unreachable" => ("Offline", .Warn)
+        _ => ("Unknown", .Neutral)
+    }
+}
+
+fn person(s: State) -> str {
+    let .Some(st) = s.status else {
+        return MISSING.clone()
+    }
+    text_or_missing(st.user)
+}
+
+fn connection_line(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let (word, tone) = connection(s)
+    let (ink, _) = tone_colors(p, tone)
+    let name = person(s)
+    let line = if name == MISSING { word.clone() } else { "$word · $name" }
+    let shown = fit(mut v, line, medium_font(), SIDEBAR_W - 64.0)
+    v.stack("connection", ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(rgb(p.surface))
+            hover_bg: .Some(rgb(p.hover))
+            color: .Some(rgb(p.text))
+            radius: 7.0
+            pad: ui.Insets { left: 32.0, top: 8.0, right: 8.0, bottom: 8.0 }
+            font: medium_font()
+            text_align: .Some(.Left)
+        })
+        v.button_box("open", shown, .Fill, .Fill, st, Msg.ShowStatus)
+        let inset = v.style(ui.Style { pad: ui.Insets { left: 16.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+        v.row("state", ui.Box { h: .Fill, align: .Center, style: inset }) { mut v =>
+            v.decorative()
+            let dot = v.style(ui.Style { bg: .Some(rgb(ink)), radius: 4.0 })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        }
+    }
+}
+
+fn sidebar(p: Palette, s: State, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(p.surface)) })
+    let pad = ui.Insets { left: 12.0, top: 32.0, right: 12.0, bottom: 12.0 }
+    v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDEBAR_W - 1.0 }, h: .Fill, gap: 4.0, pad: pad }) { mut v =>
+        v.row("app", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+            mark(p, mut v, 24.0)
+            txt(mut v, "n", "AI Usage Tracker", section_font(), p.text)
+        }
+        divider(p, mut v, "under_app")
+        v.spacer("after_app", .Fill, .Fixed { pt: 4.0 })
+        nav_item(p, mut v, "usage", "chart.bar", "Usage", s.screen == .Usage, Msg.ShowUsage)
+        nav_item(p, mut v, "sent", "list.bullet", "Activity", s.screen == .Sent, Msg.ShowSent)
+        nav_item(p, mut v, "status", "wrench.and.screwdriver", "Tools", s.screen == .Status, Msg.ShowStatus)
+        nav_item(p, mut v, "settings", "gearshape", "Settings", s.screen == .Settings || s.screen == .Remove, Msg.ShowSettings)
+        v.spacer("gap", .Fill, .Fill)
+        divider(p, mut v, "over_connection")
+        v.spacer("before_connection", .Fill, .Fixed { pt: 4.0 })
+        connection_line(p, s, mut v)
+    }
+    let line = v.style(ui.Style { bg: .Some(rgb(p.line)) })
+    v.rect("edge", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill })
+}
+
+fn figure(p: Palette, mut v: ui.View<Msg>, key: str, label: str, value: str, width: f32) {
+    let st = surface(p, mut v)
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, gap: 4.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        caption(p, mut v, "l", label)
+        if value == MISSING {
+            txt(mut v, "v", value, section_font(), p.muted)
+        } else {
+            txt(mut v, "v", value, title_font(), p.text)
+        }
+    }
+}
+
+fn status_tool(p: Palette, s: State, t: tracker.setup.ToolLogin, st: LocalStatus, mut v: ui.View<Msg>, width: f32) {
+    let installed = is_installed(s, t)
+    let (label, tone) = tool_status(t, st.accounts, installed, "Tracking off")
+    let info = width - ACTION_W - 16.0
+    v.row("tool", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+        v.col("info", ui.Box { w: .Fixed { pt: info }, gap: 4.0 }) { mut v =>
+            tool_info(p, mut v, t, info)
+            let dir = fit(mut v, t.dir, caption_font(), info)
+            caption(p, mut v, "dir", dir)
+            if installed {
+                let seen = st.profiles.any { seen => seen.tool == t.tool && seen.dir == t.dir && seen.last_telemetry_at.is_some() }
+                if !seen {
+                    txt(mut v, "reopen", "No data yet. Restart this tool.", caption_font(), p.warn)
+                }
+            }
+        }
+        v.col("side", ui.Box { w: .Fixed { pt: ACTION_W }, gap: 8.0, align: .End }) { mut v =>
+            pill(p, mut v, "pill", label, tone)
+            if !installed && tool_match(t, st.accounts) == "Tracked" {
+                button(p, mut v, "add", "Turn on tracking", .Secondary, Msg.AddTool)
+            }
+        }
+    }
+}
+
+fn segment_choice(p: Palette, mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(if selected { p.accent_soft } else { p.surface }))
+        hover_bg: .Some(rgb(if selected { p.accent_soft } else { p.hover }))
+        color: .Some(rgb(if selected { p.accent } else { p.muted }))
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 8.0)
+        font: medium_font()
+        text_align: .Some(.Center)
+    })
+    v.button_box(key, label, .Fixed { pt: 88.0 }, .Fill, st, move msg)
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+fn draw_settings(p: Palette, s: State, mut v: ui.View<Msg>, width: f32) {
+    page_title(p, mut v, "Settings", "", width)
+    card(p, mut v, "appearance", 12.0) { mut v =>
+        txt(mut v, "h", "Appearance", section_font(), p.text)
+        v.row("line", ui.Box {}) { mut v =>
+            let st = v.style(ui.Style { bg: .Some(rgb(p.surface)), border: .Some(rgb(p.line)), border_w: 1.0, radius: 8.0 })
+            v.row("theme", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 40.0 }, gap: 4.0, pad: ui.Insets.all(4.0) }) { mut v =>
+                segment_choice(p, mut v, "system", "System", s.theme == .System, Msg.Pick(.System))
+                segment_choice(p, mut v, "light", "Light", s.theme == .Light, Msg.Pick(.Light))
+                segment_choice(p, mut v, "dark", "Dark", s.theme == .Dark, Msg.Pick(.Dark))
+            }
+        }
+    }
+    card(p, mut v, "connection", 8.0) { mut v =>
+        txt(mut v, "h", "Connection", section_font(), p.text)
+        let room = width - 32.0 - 124.0
+        let address = if s.cloud.is_empty() { MISSING.clone() } else { s.cloud.clone() }
+        let shown = fit(mut v, address, body_font(), room)
+        group_row(p, mut v, "cloud", "Cloud address", shown)
+        let shown = fit(mut v, person(s), body_font(), room)
+        group_row(p, mut v, "person", "Person", shown)
+        let sent = if s.status is .Some(st) { wib(st.last_sent_at) } else { MISSING.clone() }
+        group_row(p, mut v, "last", "Last sent", sent)
+    }
+    card(p, mut v, "remove", 8.0) { mut v =>
+        txt(mut v, "h", "Remove from this laptop", section_font(), p.text)
+        body(p, mut v, "d", "Stops tracking and deletes the settings added by Setup.")
+        v.row("actions", ui.Box {}) { mut v =>
+            button(p, mut v, "open", "Remove", .Danger, Msg.ShowRemove)
+        }
+    }
+}
+
+fn draw_status(p: Palette, s: State, mut v: ui.View<Msg>, width: f32) {
+    v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.col("t", ui.Box { w: .Hug }) { mut v =>
+            txt(mut v, "title", "Tools", title_font(), p.text)
+        }
+        if s.status is .Some(st) {
+            pill(p, mut v, "state", state_label(st.state), state_tone(st.state))
+            v.col("u", ui.Box {}) { mut v =>
+                let user = text_or_missing(st.user)
+                let shown = fit(mut v, "as $user", body_font(), width - 300.0)
+                txt(mut v, "user", shown, body_font(), p.muted)
+            }
+        } else if s.silent {
+            pill(p, mut v, "state", "Not responding", .Bad)
+        } else {
+            pill(p, mut v, "state", "Connecting", .Neutral)
+        }
+    }
+    if !s.error.is_empty() {
+        notice(p, mut v, "error", s.error, .Bad)
+    }
+    if s.checking {
+        notice(p, mut v, "checking", "Checking the key with the cloud...", .Neutral)
+    }
+    let .Some(st) = s.status else {
+        if s.silent {
+            notice(p, mut v, "silent", "The Background service is not responding. Log out and log in again on this laptop to restart it. If it stays, contact your office admin.", .Bad)
+        } else {
+            notice(p, mut v, "connecting", "Connecting to the Background service...", .Neutral)
+        }
+        return
+    }
+    let advice = state_advice(st.state)
+    if !advice.is_empty() {
+        notice(p, mut v, "advice", advice, state_tone(st.state))
+    }
+    let third = (width - 24.0) / 3.0
+    v.row("figures", ui.Box { gap: 12.0 }) { mut v =>
+        figure(p, mut v, "today", "Sent today", grouped(num_or_missing(st.sent_today)), third)
+        figure(p, mut v, "queued", "Queued", grouped(num_or_missing(st.queued)), third)
+        figure(p, mut v, "discarded", "Discarded", grouped(num_or_missing(st.discarded)), third)
+    }
+    card(p, mut v, "tools", 12.0) { mut v =>
+        txt(mut v, "h", "Tools on this laptop", section_font(), p.text)
+        if s.tools.is_empty() {
+            body(p, mut v, "none", "No tools detected.")
+        }
+        for i in 0..s.tools.len() {
+            v.col_ix(i, ui.Box { gap: 8.0 }) { mut v =>
+                divider(p, mut v, "line")
+                status_tool(p, s, s.tools[i], st, mut v, width - 32.0)
+            }
+        }
+    }
+    if !st.accounts.is_empty() {
+        card(p, mut v, "accounts", 8.0) { mut v =>
+            txt(mut v, "h", "Tracked accounts", section_font(), p.text)
+            for i in 0..st.accounts.len() {
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    let name = tool_label(st.accounts[i].tool)
+                    let account = st.accounts[i].account.clone()
+                    let shown = fit(mut v, "$account ($name)", body_font(), width - 32.0)
+                    body(p, mut v, "a", shown)
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+struct Columns {
+    time: f32
+    tool: f32
+    account: f32
+    project: f32
+    tokens: f32
+    status: f32
+}
+
+fn columns(width: f32) -> Columns {
+    let rest = width - 24.0 - 5.0 * 8.0 - (70.0 + 82.0 + 72.0 + 60.0)
+    let account = std.num.max<f32>(rest * 0.48, 60.0)
+    Columns { time: 70.0, tool: 82.0, account: account, project: std.num.max<f32>(rest - account, 72.0), tokens: 72.0, status: 60.0 }
+}
+
+fn cell(mut v: ui.View<Msg>, key: str, text: str, width: f32, font: ui.Font, color: u32, right: bool) {
+    let shown = if text == MISSING && v.measure_text(text, font) > width { "N/A".clone() } else { fit(mut v, text, font, width) }
+    let align: ui.TextAlign = if right { .Right } else { .Left }
+    let st = v.style(ui.Style { font: font, color: .Some(rgb(color)), text_align: .Some(align) })
+    v.text_box(key, shown, .Fixed { pt: width }, .Hug, st)
+}
+
+fn value_color(p: Palette, text: str) -> u32 {
+    if text == MISSING { p.muted } else { p.text }
+}
+
+fn short_time(time: str) -> str {
+    if time == MISSING || time.len() < 16 {
+        return time.clone()
+    }
+    time[5..16].clone()
+}
+
+fn table_head(p: Palette, mut v: ui.View<Msg>, c: Columns) {
+    let font = ui.Font.sized(12.0, ui.FACE_MEDIUM)
+    v.row("thead", ui.Box { gap: 8.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        cell(mut v, "time", "Time", c.time, font, p.muted, false)
+        cell(mut v, "tool", "Tool", c.tool, font, p.muted, false)
+        cell(mut v, "account", "Account", c.account, font, p.muted, false)
+        cell(mut v, "project", "Project", c.project, font, p.muted, false)
+        cell(mut v, "tokens", "Tokens", c.tokens, font, p.muted, true)
+        cell(mut v, "status", "Status", c.status, font, p.muted, false)
+    }
+}
+
+fn table_row(p: Palette, mut v: ui.View<Msg>, row: Row, c: Columns, open: bool, i: u64) {
+    let bg: Option<ui.Color> = if open { .Some(rgb(p.accent_soft)) } else { .None }
+    let st = v.style(ui.Style { bg: bg, hover_bg: .Some(rgb(if open { p.accent_soft } else { p.hover })) })
+    v.row("row", ui.Box { style: st, gap: 8.0, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+        v.on_click(Msg.Open(i))
+        let font = caption_font()
+        let time = short_time(row_time(row))
+        let tool = row_tool(row)
+        let account = row_account(row)
+        let project = row_project(row)
+        let counted = row_tokens(row)
+        let tokens = if counted == MISSING { "N/A" } else { grouped(counted) }
+        let status = status_label(row.status)
+        let ink: u32 = match row.status {
+            "sent" => p.ok
+            "queued" => p.warn
+            "rejected" => p.bad
+            _ => p.muted
+        }
+        cell(mut v, "time", time, c.time, font, value_color(p, time), false)
+        cell(mut v, "tool", tool, c.tool, font, value_color(p, tool), false)
+        cell(mut v, "account", account, c.account, font, value_color(p, account), false)
+        cell(mut v, "project", project, c.project, font, value_color(p, project), false)
+        cell(mut v, "tokens", tokens, c.tokens, font, value_color(p, tokens), true)
+        cell(mut v, "status", status, c.status, ui.Font.sized(12.0, ui.FACE_MEDIUM), ink, false)
+    }
+}
+
+fn detail_panel(p: Palette, s: State, row: Row, mut v: ui.View<Msg>, width: f32) {
+    let value_chars = std.num.max<f32>((width - 24.0 - 180.0) / 8.0, 16.0).to_u64()
+    let json_chars = std.num.max<f32>((width - 48.0) / 7.6, 24.0).to_u64()
+    let entries = wrapped_entries(row, value_chars, json_chars)
+    let total = entries.len()
+    entries.truncate(s.shown)
+    let st = v.style(ui.Style { bg: .Some(rgb(p.page)) })
+    v.col("panel", ui.Box { style: st, gap: 4.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        let json: Vec<str> = []
+        for i in 0..entries.len() {
+            if entries[i].kind == 2u8 {
+                json.push(entries[i].value.clone())
+                continue
+            }
+            v.col_ix(i, ui.Box {}) { mut v =>
+                if entries[i].kind == 1u8 {
+                    v.col("h", ui.Box { pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+                        txt(mut v, "t", entries[i].label, section_font(), p.text)
+                    }
+                } else {
+                    v.row("p", ui.Box { gap: 12.0 }) { mut v =>
+                        v.col("l", ui.Box { w: .Fixed { pt: 168.0 } }) { mut v =>
+                            caption(p, mut v, "t", entries[i].label)
+                        }
+                        v.col("v", ui.Box {}) { mut v =>
+                            txt(mut v, "t", entries[i].value, caption_font(), value_color(p, entries[i].value))
+                        }
+                    }
+                }
+            }
+        }
+        if !json.is_empty() {
+            let grey = v.style(ui.Style { bg: .Some(rgb(p.hover)), radius: 7.0 })
+            v.col("json", ui.Box { style: grey, pad: ui.Insets.all(12.0) }) { mut v =>
+                for i in 0..json.len() {
+                    v.row_ix(i, ui.Box {}) { mut v =>
+                        txt(mut v, "t", json[i], ui.Font.sized(12.0, ui.FACE_MONO), p.text)
+                    }
+                }
+            }
+        }
+        if total > s.shown {
+            v.row("lines", ui.Box {}) { mut v =>
+                button(p, mut v, "more_lines", "Show more", .Secondary, Msg.MoreLines)
+            }
+        }
+    }
+}
+
+const FILTER_GAP: f32 = 8.0
+const MENU_W: f32 = 248.0
+const OPTION_H: f32 = 30.0
+
+fn picker_column(mut v: ui.View<Msg>, key: str, active: bool, width: f32, inner: |mut ui.View<Msg>| -> ()) {
+    let st = if active { v.style(ui.Style { overlay: true, blocks_input: false }) } else { ui.StyleId.none() }
+    v.col(key, ui.Box { style: st, w: .Fixed { pt: width }, gap: 4.0 }, inner)
+}
+
+fn dropdown(p: Palette, mut v: ui.View<Msg>, key: str, label: str, open: bool, width: f32, picker: Picker) {
+    let st = v.style(ui.Style {
+        bg: .Some(rgb(p.surface))
+        hover_bg: .Some(rgb(p.hover))
+        border: .Some(rgb(if open { p.accent } else { p.line }))
+        border_w: 1.0
+        radius: 7.0
+        pad: ui.Insets { left: 10.0, top: 8.0, right: 22.0, bottom: 8.0 }
+        font: body_font()
+        color: .Some(rgb(p.text))
+        text_align: .Some(.Left)
+    })
+    let shown = fit(mut v, label, body_font(), width - 32.0)
+    v.stack(key, ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>
+        v.button_box("open", shown, .Fill, .Fill, st, Msg.TogglePicker(picker))
+        let inset = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } })
+        v.row("chevron", ui.Box { h: .Fill, align: .Center, style: inset }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            v.system_symbol("icon", if open { "chevron.up" } else { "chevron.down" }, 14.0, 11.0, 1u8, .Color { color: rgb(p.muted) })
+        }
+    }
+}
+
+fn filter_row(p: Palette, s: State, mut v: ui.View<Msg>, width: f32) {
+    let each = (width - 3.0 * FILTER_GAP) / 4.0
+    v.col("filterbox", ui.Box { gap: 4.0 }) { mut v =>
+        v.row("filters", ui.Box { gap: FILTER_GAP }) { mut v =>
+            let open = s.picker == .Some(.Date)
+            picker_column(mut v, "date", open, each) { mut v =>
+                caption(p, mut v, "l", "Date")
+                dropdown(p, mut v, "trigger", date_label(s.filters.date, s.today, s.yesterday), open, each, .Date)
+            }
+            let open = s.picker == .Some(.Tool)
+            picker_column(mut v, "tool", open, each) { mut v =>
+                caption(p, mut v, "l", "Tool")
+                let label = if s.filters.tool.is_empty() { "All tools" } else { s.filters.tool.clone() }
+                dropdown(p, mut v, "trigger", label, open, each, .Tool)
+            }
+            picker_column(mut v, "account", s.picker == .Some(.Account), each) { mut v =>
+                caption(p, mut v, "l", "Account")
+                field(p, mut v, "input", "All accounts", s.filters.account, { move value => Msg.AccountFilter(value) })
+            }
+            picker_column(mut v, "project", s.picker == .Some(.Project), each) { mut v =>
+                caption(p, mut v, "l", "Project")
+                field(p, mut v, "input", "All projects", s.filters.project, { move value => Msg.ProjectFilter(value) })
+            }
+        }
+        if s.picker is .Some(picker) {
+            picker_menu(p, s, picker, mut v, width, each)
+        }
+    }
+}
+
+fn picker_menu(p: Palette, s: State, picker: Picker, mut v: ui.View<Msg>, width: f32, each: f32) {
+    let (index, chosen): (f32, str) = match picker {
+        .Date => (0.0, s.filters.date.clone())
+        .Tool => (1.0, s.filters.tool.clone())
+        .Account => (2.0, s.filters.account.clone())
+        .Project => (3.0, s.filters.project.clone())
+    }
+    let wide = std.num.min<f32>(std.num.max<f32>(each, MENU_W), width)
+    let left = std.num.min<f32>(index * (each + FILTER_GAP), width - wide)
+    let options = choices(s.rows, picker, s.filters, s.today, s.yesterday)
+    v.row("anchor", ui.Box { h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.spacer("left", .Fixed { pt: left }, .Fixed { pt: 0.0 })
+        let st = v.style(ui.Style {
+            bg: .Some(rgb(p.surface))
+            border: .Some(rgb(p.line))
+            border_w: 1.0
+            radius: 8.0
+            pad: ui.Insets.all(4.0)
+            shadow_blur: 14.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.22
+            overlay: true
+            blocks_input: true
+        })
+        let shown = std.num.min(std.num.max(options.len(), 1u64), 8u64)
+        let tall = shown.to_f32() * OPTION_H + 10.0
+        v.col("menu", ui.Box { style: st, w: .Fixed { pt: wide }, h: .Fixed { pt: tall } }) { mut v =>
+            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ClosePicker)
+            if options.is_empty() {
+                v.col("none", ui.Box { pad: ui.Insets.xy(8.0, 6.0) }) { mut v =>
+                    txt(mut v, "t", "No results", body_font(), p.muted)
+                }
+            } else if options.len() > 8 {
+                v.scroll("list", ui.Box { h: .Fixed { pt: 8.0 * OPTION_H } }) { mut v =>
+                    option_rows(p, mut v, options, chosen, wide - 24.0)
+                }
+            } else {
+                option_rows(p, mut v, options, chosen, wide - 24.0)
+            }
+        }
+    }
+}
+
+fn option_rows(p: Palette, mut v: ui.View<Msg>, options: Vec<Choice>, chosen: str, width: f32) {
+    for i in 0..options.len() {
+        v.row_ix(i, ui.Box { h: .Fixed { pt: OPTION_H } }) { mut v =>
+            let selected = options[i].value == chosen
+            let st = v.style(ui.Style {
+                bg: .Some(rgb(if selected { p.accent_soft } else { p.surface }))
+                hover_bg: .Some(rgb(if selected { p.accent_soft } else { p.hover }))
+                color: .Some(rgb(if selected { p.accent } else { p.text }))
+                radius: 5.0
+                pad: ui.Insets.xy(8.0, 6.0)
+                font: body_font()
+                text_align: .Some(.Left)
+            })
+            let shown = fit(mut v, options[i].label, body_font(), width)
+            v.button_box("item", shown, .Fill, .Fill, st, Msg.Choose(options[i].value.clone()))
+        }
+    }
+}
+
+fn draw_sent(p: Palette, s: State, mut v: ui.View<Msg>, width: f32) {
+    v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.col("t", ui.Box { gap: 4.0 }) { mut v =>
+            txt(mut v, "title", "Activity", title_font(), p.text)
+            txt(mut v, "counts", counts_line(s), body_font(), p.muted)
+        }
+        if filtered(s.filters) {
+            button(p, mut v, "clear", "Clear", .Secondary, Msg.ClearFilters)
+        }
+        button(p, mut v, "reload", "Reload", .Secondary, Msg.Reload)
+    }
+    filter_row(p, s, mut v, width)
+    if !s.sent_error.is_empty() {
+        notice(p, mut v, "error", s.sent_error, .Bad)
+    }
+    let visible: Vec<u64> = []
+    for i in 0..s.rows.len() {
+        if row_matches(s.rows[i], s.filters) {
+            visible.push(i)
+        }
+    }
+    let c = columns(width)
+    let st = surface(p, mut v)
+    v.col("table", ui.Box { style: st, pad: ui.Insets.all(1.0) }) { mut v =>
+        if visible.is_empty() {
+            v.col("empty", ui.Box { gap: 8.0, pad: ui.Insets.all(32.0) }) { mut v =>
+                if s.rows.is_empty() {
+                    centered(mut v, "h", "No sent data yet", section_font(), p.text)
+                    centered(mut v, "d", "Data appears here after you use a tracked tool. Then press Reload.", body_font(), p.muted)
+                } else {
+                    centered(mut v, "h", "No matching rows", section_font(), p.text)
+                    centered(mut v, "d", "Clear one of the filters above.", body_font(), p.muted)
+                }
+            }
+        } else {
+            table_head(p, mut v, c)
+        }
+        for n in 0..visible.len() {
+            let i = visible[n]
+            v.col_ix(i, ui.Box {}) { mut v =>
+                divider(p, mut v, "line")
+                let open = (s.open ?? std.u64.MAX) == i
+                table_row(p, mut v, s.rows[i], c, open, i)
+                if open {
+                    detail_panel(p, s, s.rows[i], mut v, width)
+                }
+            }
+        }
+    }
+    if s.next.is_some() {
+        v.row("actions", ui.Box { justify: .Center }) { mut v =>
+            button(p, mut v, "more", "Load more", .Secondary, Msg.More)
+        }
+    }
+}
+
+fn draw_remove(p: Palette, mut v: ui.View<Msg>) {
+    heading(p, mut v, "", "Remove from this laptop")
+    card(p, mut v, "card", 12.0) { mut v =>
+        txt(mut v, "h", "Remove AI Usage Tracker from this laptop?", section_font(), p.text)
+        body(p, mut v, "ask", "The Background service is stopped and the settings added by Setup are deleted.")
+        v.row("actions", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+            button(p, mut v, "no", "Cancel", .Secondary, Msg.ShowSettings)
+            button(p, mut v, "yes", "Yes, remove", .Danger, Msg.ConfirmRemove)
+        }
+    }
+}
+
+fn app_frame(p: Palette, s: State, mut v: ui.View<Msg>, name: str) {
+    let space = v.width() - SIDEBAR_W
+    let side: f32 = if space < 600.0 { 16.0 } else { 24.0 }
+    let limit: f32 = if s.screen == .Remove { 560.0 } else { 1200.0 }
+    let width = std.num.min<f32>(space - side * 2.0, limit)
+    v.row("app", ui.Box { h: .Fill }) { mut v =>
+        sidebar(p, s, mut v)
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("top", .Fill, .Fixed { pt: 32.0 })
+            v.scroll(name, ui.Box { h: .Fill }) { mut v =>
+                v.col("center", ui.Box { pad: ui.Insets { left: side, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                    v.col("column", ui.Box { w: .Fixed { pt: width }, gap: 16.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 24.0 } }) { mut v =>
+                        match s.screen {
+                            .Usage => draw_usage(p, s, mut v, width)
+                            .Status => draw_status(p, s, mut v, width)
+                            .Settings => draw_settings(p, s, mut v, width)
+                            .Sent => draw_sent(p, s, mut v, width)
+                            _ => draw_remove(p, mut v)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw(_id: u8, s: State, mut v: ui.View<Msg>) {
+    let p = palette(is_dark(s))
+    let st = v.style(ui.Style { bg: .Some(rgb(p.page)) })
+    let name = match s.screen {
+        .Setup => "setup"
+        .Tools => "tools"
+        .Consent => "consent"
+        .Result => "result"
+        .Status => "status"
+        .Sent => "sent"
+        .Remove => "remove"
+        .Removed => "removed"
+        .Usage => "usage"
+        .Settings => "settings"
+    }
+    v.col("page", ui.Box { style: st, h: .Fill }) { mut v =>
+        if !s.busy.is_empty() {
+            v.col("busy", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                let st = surface(p, mut v)
+                v.col("card", ui.Box { style: st, w: .Fixed { pt: 400.0 }, pad: ui.Insets.all(24.0) }) { mut v =>
+                    body(p, mut v, "t", s.busy)
+                }
+            }
+        } else {
+            match s.screen {
+                .Setup => draw_setup(p, s, mut v)
+                .Usage => app_frame(p, s, mut v, name)
+                .Status => app_frame(p, s, mut v, name)
+                .Sent => v.stack("layer", ui.Box { h: .Fill }) { mut v =>
+                    if s.picker.is_some() {
+                        let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: true })
+                        v.rect("backdrop", ui.Box { style: clear, h: .Fill })
+                        v.on_click(Msg.ClosePicker)
+                        v.decorative()
+                    }
+                    app_frame(p, s, mut v, name)
+                }
+                .Remove => app_frame(p, s, mut v, name)
+                .Settings => app_frame(p, s, mut v, name)
+                _ => flow(p, s, mut v, name)
+            }
+        }
+    }
+}
+
+pub fn window_spec(w: f32, h: f32, dark: bool) -> ui.app.WindowSpec {
+    ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.Size { w: w, h: h }, min: .Some(ui.Size { w: 720.0, h: 520.0 }) }
+        theme: if dark { .Dark } else { .Light }
+    }
+}
+
+pub fn shell(s: State, mut sh: ui.app.Shell<u8, Msg>) {
+    sh.window_with(0, "AI Usage Tracker", window_spec(900.0, 640.0, is_dark(s)))
+    if s.waiting > 0 || !s.busy.is_empty() {
+        sh.every("tick", std.time.millis(100), Msg.Tick)
+    }
+    if s.busy.is_empty() && (s.screen == .Status || s.screen == .Tools || s.screen == .Consent) {
+        sh.every("refresh", std.time.seconds(3), Msg.Refresh)
+    }
+    if s.busy.is_empty() && (s.screen == .Usage || s.screen == .Sent || s.screen == .Settings || s.screen == .Remove) {
+        sh.every("usage", std.time.seconds(10), Msg.Refresh)
+    }
+    if s.busy.is_empty() && s.theme == .System {
+        sh.every("appearance", std.time.seconds(5), Msg.Appearance)
+    }
+}

@@ -1,0 +1,236 @@
+namespace tracker.setup
+
+pub struct ToolLogin {
+    pub tool: str
+    pub dir: str
+    pub supported: bool
+    pub state: str
+    pub account: Option<str>
+}
+
+priv fn home() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+priv fn present(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) ?? false
+}
+
+priv fn read_bytes(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    (try std.sys.Fs.read(path)).ok()
+}
+
+priv fn read_config(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !present(path) {
+        return .Some("")
+    }
+    let .Some(bytes) = read_bytes(path) else { return .None }
+    (try std.text.from_utf8_slice(bytes)).ok()
+}
+
+priv fn supported_tool(tool: str) -> bool {
+    tool == "claude_code" || tool == "codex"
+}
+
+priv fn profile_dirs(default_name: str, variable: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    out.push("${home()}/${default_name}")
+    let custom = std.sys.Env.var(variable) ?? ""
+    if custom.starts_with("/") {
+        let dir = std.path.normalize(custom)
+        if !out.contains(dir) {
+            out.push(dir)
+        }
+    }
+    out
+}
+
+priv fn login_of(tool: str, dir: str, state: str, account: Option<str>) -> ToolLogin {
+    ToolLogin { tool: tool.clone(), dir: dir.clone(), supported: supported_tool(tool), state: state.clone(), account: account.clone() }
+}
+
+priv fn named(tool: str, dir: str, raw: str) -> ToolLogin {
+    let account = std.text.ascii_lower_str(raw.trim())
+    if account.is_empty() || account.len() > 254 {
+        return login_of(tool, dir, "unknown", .None)
+    }
+    login_of(tool, dir, "logged_in", .Some(account))
+}
+
+priv fn claude_overridden(dir: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("ANTHROPIC_API_KEY").is_some() || std.sys.Env.var("ANTHROPIC_AUTH_TOKEN").is_some() {
+        return true
+    }
+    let .Some(text) = read_config("${dir}/settings.json") else { return false }
+    if !json_object(text) {
+        return false
+    }
+    let top = json_members(text, skip_ws(text, 0))
+    if find_member(top, "apiKeyHelper").is_some() {
+        return true
+    }
+    let .Some(env) = find_member(top, "env") else { return false }
+    if text.byte(env.value_start) != '{' {
+        return false
+    }
+    let vars = json_members(text, env.value_start)
+    find_member(vars, "ANTHROPIC_API_KEY").is_some() || find_member(vars, "ANTHROPIC_AUTH_TOKEN").is_some()
+}
+
+priv fn claude_email(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(bytes)
+    let .Some(account) = root.get_field("oauthAccount")? else { return .None }
+    if !(account.kind()? is .Object) {
+        return .None
+    }
+    account.opt_str("emailAddress")?
+}
+
+priv fn claude_login(dir: str) -> ToolLogin needs { std.sys.Env, std.sys.Fs } {
+    if claude_overridden(dir) {
+        return login_of("claude_code", dir, "no_account", .None)
+    }
+    let file = "${dir}/.claude.json"
+    if !present(file) && dir == "${home()}/.claude" {
+        file = "${home()}/.claude.json"
+    }
+    if !present(file) {
+        return login_of("claude_code", dir, "logged_out", .None)
+    }
+    let .Some(bytes) = read_bytes(file) else { return login_of("claude_code", dir, "unknown", .None) }
+    let found = try claude_email(bytes)
+    match found {
+        .Ok(email) => {
+            if email is .Some(raw) {
+                named("claude_code", dir, raw)
+            } else {
+                login_of("claude_code", dir, "logged_out", .None)
+            }
+        }
+        .Err(_) => login_of("claude_code", dir, "unknown", .None)
+    }
+}
+
+priv fn codex_uses_keyring(dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(text) = read_config("${dir}/config.toml") else { return false }
+    for line in std.text.split(text, "\n") {
+        let flat = toml_flat(line)
+        if flat.starts_with("cli_auth_credentials_store=") && !flat.starts_with("cli_auth_credentials_store=file") {
+            return true
+        }
+    }
+    false
+}
+
+priv fn codex_claims(dir: str, bytes: [u8]) -> ToolLogin fails { std.json.Bad, std.Malformed } {
+    let root = std.json.Cursor.new(bytes)
+    let mode = root.opt_str("auth_mode")? ?? ""
+    if mode == "apikey" {
+        return login_of("codex", dir, "no_account", .None)
+    }
+    let tokens = root.get_field("tokens")?
+    let id_token = if tokens is .Some(t) {
+        if t.kind()? is .Object { t.opt_str("id_token")? } else { Option<str>.None }
+    } else {
+        Option<str>.None
+    }
+    let .Some(jwt) = id_token else {
+        let key = root.get_field("OPENAI_API_KEY")?
+        if key is .Some(k) {
+            if k.kind()? is .Str {
+                return login_of("codex", dir, "no_account", .None)
+            }
+        }
+        return login_of("codex", dir, "logged_out", .None)
+    }
+    let parts = std.text.split(jwt, ".")
+    if parts.len() != 3 {
+        return login_of("codex", dir, "unknown", .None)
+    }
+    let payload = std.enc.base64_decode_vec(parts[1], .UrlNoPad)?
+    let claims = std.json.Cursor.new(payload)
+    if claims.opt_str("email")? is .Some(email) {
+        return named("codex", dir, email)
+    }
+    if claims.get_field("https://api.openai.com/profile")? is .Some(profile) {
+        if profile.opt_str("email")? is .Some(email) {
+            return named("codex", dir, email)
+        }
+    }
+    login_of("codex", dir, "unknown", .None)
+}
+
+priv fn codex_login(dir: str) -> ToolLogin needs { std.sys.Fs } {
+    if codex_uses_keyring(dir) {
+        return login_of("codex", dir, "unknown", .None)
+    }
+    let file = "${dir}/auth.json"
+    if !present(file) {
+        return login_of("codex", dir, "logged_out", .None)
+    }
+    let .Some(bytes) = read_bytes(file) else { return login_of("codex", dir, "unknown", .None) }
+    codex_claims(dir, bytes) catch {
+        std.json.Bad { .. } => login_of("codex", dir, "unknown", .None)
+        std.Malformed { .. } => login_of("codex", dir, "unknown", .None)
+    }
+}
+
+pub fn read_login(tool: str, dir: str) -> ToolLogin needs { std.sys.Env, std.sys.Fs } {
+    if tool == "claude_code" {
+        return claude_login(dir)
+    }
+    if tool == "codex" {
+        return codex_login(dir)
+    }
+    login_of(tool, dir, "unknown", .None)
+}
+
+priv fn uses_zai(dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(text) = read_config("${dir}/settings.json") else { return false }
+    if !json_object(text) {
+        return false
+    }
+    let top = json_members(text, skip_ws(text, 0))
+    let .Some(env) = find_member(top, "env") else { return false }
+    if text.byte(env.value_start) != '{' {
+        return false
+    }
+    let vars = json_members(text, env.value_start)
+    let .Some(base) = find_member(vars, "ANTHROPIC_BASE_URL") else { return false }
+    text[base.value_start..base.value_end].contains("z.ai")
+}
+
+priv fn add_unsupported(mut out: Vec<ToolLogin>, tool: str, markers: Vec<str>) needs { std.sys.Env, std.sys.Fs } {
+    for marker in markers {
+        let dir = "${home()}/${marker}"
+        if present(dir) {
+            out.push(login_of(tool, dir, "unknown", .None))
+            return
+        }
+    }
+}
+
+pub fn scan_tools() -> Vec<ToolLogin> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<ToolLogin> = []
+    let claude = profile_dirs(".claude", "CLAUDE_CONFIG_DIR")
+    for dir in claude {
+        if present(dir) || (dir == "${home()}/.claude" && present("${home()}/.claude.json")) {
+            out.push(claude_login(dir))
+        }
+    }
+    for dir in profile_dirs(".codex", "CODEX_HOME") {
+        if present(dir) {
+            out.push(codex_login(dir))
+        }
+    }
+    add_unsupported(mut out, "copilot", [".copilot"])
+    add_unsupported(mut out, "antigravity", [".gemini/antigravity", ".gemini/antigravity-cli"])
+    add_unsupported(mut out, "opencode", [".config/opencode", ".local/share/opencode", ".opencode"])
+    add_unsupported(mut out, "kimi", [".kimi-code", ".kimi"])
+    for dir in claude {
+        if uses_zai(dir) {
+            out.push(login_of("zai", dir, "unknown", .None))
+        }
+    }
+    out
+}

@@ -1,0 +1,90 @@
+namespace tracker.core
+
+fn now() -> i64 {
+    parse_ms("2027-01-01T05:00:00Z") ?? 0
+}
+
+fn put(tool: str, account: str, id: str, at: str, model: str, project: str, tokens: Option<u64>, cost: Option<f64>) needs { sql.Db } fails { sql.Error } {
+    let q = Request {
+        tool: tool_from(tool) ?? Tool.Codex,
+        profile: "p",
+        session_id: "s",
+        at: 0,
+        occurred_at: at.clone(),
+        model: model.clone(),
+        account: .Some(account.clone()),
+        request_id: .Some(id.clone()),
+    }
+    q.tokens_input = tokens
+    q.cost_usd = cost
+    let named: Option<Project> = .None
+    if !project.is_empty() {
+        named = .Some(Project { name: .Some(project.clone()), path: .None, repo: .None, branch: .None })
+    }
+    store_put(request_event(q, named, .None), 0)?
+}
+
+test "usage: WIB day boundary, seven days with empty ones, rejected left out" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        store_init()?
+        put("codex", "a@x", "late", "2026-12-31T16:59:59.999Z", "gpt-5", "api", .Some(10u64), .None)?
+        put("codex", "a@x", "early", "2026-12-31T17:00:00.000Z", "gpt-5", "api", .Some(20u64), .None)?
+        put("codex", "a@x", "first", "2026-12-25T17:00:00.000Z", "gpt-5", "api", .Some(1u64), .None)?
+        put("codex", "a@x", "old", "2026-12-25T16:59:59.999Z", "gpt-5", "api", .Some(1000u64), .None)?
+        put("codex", "a@x", "bad", "2026-12-31T17:00:00.000Z", "gpt-5", "api", .Some(1000u64), .None)?
+        store_mark(event_id("codex", "a@x", "s", "bad"), .Rejected, 0)?
+        let u = store_usage(now())?
+        assert u.days.len() == 7
+        assert u.days[0].day == "2026-12-26"
+        assert u.days[6].day == "2027-01-01"
+        assert u.days[0].usage.requests == 1u64
+        assert u.days[5].usage.requests == 1u64
+        assert (u.days[5].usage.tokens_input ?? 0u64) == 10u64
+        assert (u.days[6].usage.tokens_input ?? 0u64) == 20u64
+        assert u.days[1].usage.requests == 0u64
+        assert u.days[1].usage.tokens_input.is_some()
+        assert u.days[1].usage.cost_usd_estimate.is_some()
+        assert u.total.requests == 3u64
+        assert (u.total.tokens_input ?? 0u64) == 31u64
+    }
+}
+
+test "usage: null is not 0, partly missing cost, sorted by total tokens" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        store_init()?
+        let at = "2026-12-31T17:00:00.000Z"
+        put("codex", "a@x", "1", at, "small", "", .Some(5u64), .None)?
+        put("claude_code", "a@x", "2", at, "big", "web", .Some(500u64), .Some(0.25))?
+        put("claude_code", "a@x", "3", at, "big", "web", .None, .Some(0.5))?
+        let u = store_usage(now())?
+        assert u.total.tokens_output.is_none()
+        assert u.total.tokens_cache_read.is_none()
+        assert (u.total.cost_usd_estimate ?? 0.0) == 0.75
+        assert u.total.requests_with_cost == 2u64
+        assert u.tools.len() == 2u64
+        assert (u.tools[0].name.clone() ?? "") == "claude_code"
+        assert u.tools[1].usage.cost_usd_estimate.is_none()
+        assert (u.models[0].name.clone() ?? "") == "big"
+        assert (u.projects[0].name.clone() ?? "") == "web"
+        assert u.projects[1].name.is_none()
+        let text = std.json.encode(u)
+        assert text.contains("\"tokens_output\":null")
+        assert text.contains("\"name\":null")
+    }
+}
+
+test "usage: an unregistered or removed account never appears" {
+    provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
+        store_init()?
+        let at = "2026-12-31T17:00:00.000Z"
+        put("codex", "keep@x", "1", at, "kept", "kept", .Some(1u64), .None)?
+        put("codex", "gone@x", "2", at, "gone", "gone", .Some(100u64), .None)?
+        assert store_usage(now())?.total.requests == 2u64
+        let c = Collector.new()
+        assert c.load_config(r#"{"accounts":[{"tool":"codex","account":"keep@x","registered_at":"2026-01-01T00:00:00Z"}]}"#, now())?
+        let u = store_usage(now())?
+        assert u.total.requests == 1u64
+        assert u.models.len() == 1u64
+        assert !std.json.encode(u).contains("gone")
+    }
+}

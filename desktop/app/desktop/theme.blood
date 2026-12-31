@@ -1,0 +1,122 @@
+namespace tracker.desktop
+
+@derive(Copy, Eq, Show)
+pub enum Theme {
+    System
+    Light
+    Dark
+}
+
+@derive(Copy)
+pub struct Palette {
+    pub page: u32
+    pub surface: u32
+    pub line: u32
+    pub text: u32
+    pub muted: u32
+    pub accent: u32
+    pub accent_soft: u32
+    pub primary: u32
+    pub primary_hover: u32
+    pub on_fill: u32
+    pub hover: u32
+    pub ok: u32
+    pub ok_bg: u32
+    pub warn: u32
+    pub warn_bg: u32
+    pub bad: u32
+    pub bad_bg: u32
+    pub danger: u32
+    pub bar: u32
+    pub cache: u32
+}
+
+pub fn palette(dark: bool) -> Palette {
+    if dark {
+        return Palette {
+            page: 0x111318u32,
+            surface: 0x1A1D23u32,
+            line: 0x2C313Au32,
+            text: 0xE8EAEEu32,
+            muted: 0xA0A8B4u32,
+            accent: 0x6B9BFFu32,
+            accent_soft: 0x1F2A44u32,
+            primary: 0x2F6BE6u32,
+            primary_hover: 0x2A5FCCu32,
+            on_fill: 0xFFFFFFu32,
+            hover: 0x252A33u32,
+            ok: 0x7BD8A4u32,
+            ok_bg: 0x14301Fu32,
+            warn: 0xEBC56Du32,
+            warn_bg: 0x33290Fu32,
+            bad: 0xFF9C92u32,
+            bad_bg: 0x3A1C1Au32,
+            danger: 0xB42318u32,
+            bar: 0x4A80F0u32,
+            cache: 0xC3D5FFu32,
+        }
+    }
+    Palette {
+        page: 0xF6F7F9u32,
+        surface: 0xFFFFFFu32,
+        line: 0xE3E6EBu32,
+        text: 0x14181Fu32,
+        muted: 0x5B6472u32,
+        accent: 0x1F5FE0u32,
+        accent_soft: 0xE8EFFCu32,
+        primary: 0x1F5FE0u32,
+        primary_hover: 0x1A50BEu32,
+        on_fill: 0xFFFFFFu32,
+        hover: 0xEEF0F4u32,
+        ok: 0x18794Eu32,
+        ok_bg: 0xE6F4ECu32,
+        warn: 0x8A5A00u32,
+        warn_bg: 0xFDF3DCu32,
+        bad: 0xB42318u32,
+        bad_bg: 0xFDECEAu32,
+        danger: 0xB42318u32,
+        bar: 0x1F5FE0u32,
+        cache: 0x93B1F2u32,
+    }
+}
+
+pub fn theme_name(t: Theme) -> str {
+    match t {
+        .System => "system"
+        .Light => "light"
+        .Dark => "dark"
+    }
+}
+
+@derive(std.Json)
+struct Prefs {
+    theme: str
+}
+
+fn prefs_path(dir: str) -> str {
+    "$dir/ui.json"
+}
+
+pub fn load_theme(dir: str) -> Theme needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(prefs_path(dir)) catch { _ => return .System }
+    let prefs = std.json.decode<Prefs>(text) catch { _ => return .System }
+    if prefs.theme == "light" {
+        return .Light
+    }
+    if prefs.theme == "dark" {
+        return .Dark
+    }
+    .System
+}
+
+pub fn save_theme(dir: str, t: Theme) -> bool needs { std.sys.Fs } {
+    try {
+        if !(std.sys.Fs.exists(dir)?) {
+            std.sys.Fs.create_dir_mode(dir, 448u32)?
+        }
+        std.sys.write_text(prefs_path(dir), std.json.encode(Prefs { theme: theme_name(t) }))?
+    } catch {
+        std.sys.IoError { .. } => return false
+    }
+    true
+}

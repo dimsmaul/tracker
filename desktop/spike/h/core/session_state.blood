@@ -1,0 +1,82 @@
+namespace tracker.core
+
+pub struct Session {
+    unclean: bool = false
+    opened_at: Option<i64> = .None
+    provider: str = ""
+    prompts: Vec<Prompt> = []
+    tools: Vec<ToolResult> = []
+    accepted: Vec<str> = []
+    request_times: Vec<i64> = []
+    sent_prompts: Vec<str> = []
+}
+
+pub fn profile_key(tool: Tool, profile: str) -> str {
+    "${tool.name()}\n${profile}"
+}
+
+pub fn session_key(tool: Tool, profile: str, session_id: str) -> str {
+    "${tool.name()}\n${profile}\n${session_id}"
+}
+
+pub fn Session.prompt_before(s: Session, at: i64) -> Option<Prompt> {
+    let best: Option<Prompt> = .None
+    let newest: i64 = -9000000000000000
+    for p in s.prompts {
+        if p.at <= at && p.at >= newest {
+            newest = p.at
+            best = .Some(p.clone())
+        }
+    }
+    best
+}
+
+pub fn Session.started_at(s: Session, q: Request) -> Option<i64> {
+    if q.duration_ms is .Some(d) {
+        return .Some(q.at - d.to_i64())
+    }
+    if q.tool == Tool.Codex {
+        if s.prompt_before(q.at) is .Some(p) {
+            return .Some(p.at)
+        }
+        return s.opened_at
+    }
+    let id = q.prompt_id.clone() ?? ""
+    for p in s.prompts {
+        if !id.is_empty() && (p.prompt_id.clone() ?? "") == id {
+            return .Some(p.at)
+        }
+    }
+    .None
+}
+
+pub fn Session.prompt_ids(s: Session) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in s.prompts {
+        let .Some(id) = p.prompt_id.clone() else { continue }
+        out.push(id)
+    }
+    out
+}
+
+pub fn Session.trace_ids(s: Session) -> Vec<str> {
+    let out = Vec.new<str>()
+    for p in s.prompts {
+        let .Some(id) = p.trace_id.clone() else { continue }
+        out.push(id)
+    }
+    out
+}
+
+pub fn Session.last_of_turn(s: Session, at: i64, completed_at: Option<i64>) -> bool {
+    let .Some(done) = completed_at else { return false }
+    if done < at {
+        return false
+    }
+    for t in s.request_times {
+        if t > at && t <= done + 1000 {
+            return false
+        }
+    }
+    true
+}

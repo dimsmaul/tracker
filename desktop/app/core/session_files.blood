@@ -1,0 +1,80 @@
+namespace tracker.core
+
+fn safe_id(id: str) -> bool {
+    if id.is_empty() {
+        return false
+    }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !((c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 45u8) {
+            return false
+        }
+    }
+    true
+}
+
+fn children(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out = Vec.new<str>()
+    let entries = std.sys.Fs.list(dir) catch { _ => return out }
+    for e in entries {
+        out.push("${dir}/${e.name}")
+    }
+    out
+}
+
+fn only(found: Vec<str>) -> Option<str> needs { std.sys.Fs } {
+    if found.len() != 1u64 {
+        return .None
+    }
+    .Some(std.sys.Fs.read_text(found[0u64]) catch { _ => return .None })
+}
+
+pub fn claude_session(profile_dir: str, session_id: str) -> Option<str> needs { std.sys.Fs } {
+    if !safe_id(session_id) {
+        return .None
+    }
+    let found = Vec.new<str>()
+    for project in children("${profile_dir}/projects") {
+        let path = "${project}/${session_id}.jsonl"
+        if std.sys.Fs.exists(path) ?? false {
+            found.push(path.clone())
+        }
+    }
+    only(found)
+}
+
+pub fn codex_session(profile_dir: str, session_id: str) -> Option<str> needs { std.sys.Fs } {
+    if !safe_id(session_id) {
+        return .None
+    }
+    let suffix = "-${session_id}.jsonl"
+    let found = Vec.new<str>()
+    for year in children("${profile_dir}/sessions") {
+        for month in children(year) {
+            for day in children(month) {
+                for file in children(day) {
+                    if file.ends_with(suffix) {
+                        found.push(file.clone())
+                    }
+                }
+            }
+        }
+    }
+    only(found)
+}
+
+pub fn git_origin(cwd: str) -> Option<str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("${cwd}/.git/config") catch { _ => return .None }
+    let origin = false
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.starts_with("[") {
+            origin = line == r#"[remote "origin"]"#
+        } else if origin && line.starts_with("url") {
+            let at = line.find("=") catch { _ => return .None }
+            let url: str = line[at + 1u64..line.len()].clone()
+            return .Some(url.trim())
+        }
+    }
+    .None
+}

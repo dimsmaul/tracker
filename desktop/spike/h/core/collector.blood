@@ -1,0 +1,319 @@
+namespace tracker.core
+
+pub enum Ready {
+    Req(Request)
+    Point(Metric)
+}
+
+pub struct Collector {
+    registry: Registry
+    logins: Map<str, Login>
+    sessions: Map<str, Session>
+    requests: Vec<Request>
+    metrics_held: Vec<Metric>
+    seen_at: Map<str, i64>
+    discarded: u64
+}
+
+@derive(std.Json)
+pub struct AccountRef {
+    tool: str
+    account: str
+}
+
+pub struct CoreStatus {
+    user: Option<str>
+    config_expired: bool
+    config_refreshed_at: Option<str>
+    accounts: Vec<AccountRef>
+    discarded: u64
+}
+
+pub fn Collector.new() -> Collector {
+    Collector {
+        registry: Registry.new(),
+        logins: Map.new<str, Login>(),
+        sessions: Map.new<str, Session>(),
+        requests: [],
+        metrics_held: [],
+        seen_at: Map.new<str, i64>(),
+        discarded: 0u64,
+    }
+}
+
+pub fn Collector.load_config(mut c: Collector, body: str, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if !c.registry.load(body, now) {
+        return false
+    }
+    store_retain(c.registry)?
+    true
+}
+
+pub fn Collector.observe_login(mut c: Collector, tool: str, dir: str, account: Option<str>, now: i64) {
+    let .Some(t) = tool_from(tool) else { return }
+    let key = profile_key(t, dir)
+    let login = c.login(key)
+    login.observe(account, now)
+    let _ = c.logins.insert(key.clone(), login)
+}
+
+pub fn Collector.logs(mut c: Collector, tool: str, dir: str, body: str, now: i64) {
+    let .Some(t) = tool_from(tool) else { return }
+    let _ = c.seen_at.insert(profile_key(t, dir), now)
+    c.ingest(decode_logs(t, dir, body), now)
+}
+
+pub fn Collector.metrics(mut c: Collector, tool: str, dir: str, body: str, now: i64) {
+    let .Some(t) = tool_from(tool) else { return }
+    let _ = c.seen_at.insert(profile_key(t, dir), now)
+    if t == Tool.ClaudeCode {
+        c.ingest(decode_metrics(dir, body), now)
+    }
+}
+
+pub fn Collector.tick(mut c: Collector, now: i64) needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    for item in c.ready(now) {
+        store_put(c.finish(item), now)?
+    }
+    store_purge(now)?
+}
+
+pub fn Collector.status(c: Collector, now: i64) -> CoreStatus {
+    let accounts = Vec.new<AccountRef>()
+    for e in c.registry.entries {
+        accounts.push(AccountRef { tool: e.tool.clone(), account: e.account.clone() })
+    }
+    let refreshed: Option<str> = .None
+    if c.registry.fetched_at is .Some(at) {
+        refreshed = .Some(format_ms(at))
+    }
+    CoreStatus {
+        user: c.registry.user.clone(),
+        config_expired: c.registry.expired(now),
+        config_refreshed_at: refreshed,
+        accounts: accounts,
+        discarded: c.discarded,
+    }
+}
+
+pub fn Collector.last_telemetry_at(c: Collector, tool: str, dir: str) -> Option<str> {
+    let t = tool_from(tool)?
+    let at = c.seen_at.lookup(profile_key(t, dir))?
+    .Some(format_ms(at))
+}
+
+fn Collector.login(c: Collector, key: str) -> Login {
+    c.logins.lookup(key) ?? Login.new()
+}
+
+fn Collector.session(c: Collector, key: str) -> Session {
+    c.sessions.lookup(key) ?? Session {}
+}
+
+fn Collector.registered(c: Collector, tool: Tool, account: Option<str>, now: i64) -> bool {
+    let .Some(a) = account.clone() else { return false }
+    c.registry.since(tool.name(), a, now).is_some()
+}
+
+pub fn Collector.ingest(mut c: Collector, records: Vec<Record>, now: i64) {
+    for record in records {
+        match record {
+            .Req(q) => {
+                let key = session_key(q.tool, q.profile, q.session_id)
+                let s = c.session(key)
+                s.request_times.push(q.at)
+                let _ = c.sessions.insert(key.clone(), s)
+                c.requests.push(q.clone())
+            }
+            .Ask(p) => {
+                let key = session_key(p.tool, p.profile, p.session_id)
+                let s = c.session(key)
+                if c.registered(p.tool, p.account, now) {
+                    s.prompts.push(p.clone())
+                } else {
+                    s.unclean = true
+                }
+                let _ = c.sessions.insert(key.clone(), s)
+            }
+            .Start(st) => {
+                let key = session_key(Tool.Codex, st.profile, st.session_id)
+                let s = c.session(key)
+                if c.registered(Tool.Codex, st.account, now) {
+                    s.opened_at = .Some(st.at)
+                    s.provider = st.provider.clone()
+                } else {
+                    s.unclean = true
+                }
+                let _ = c.sessions.insert(key.clone(), s)
+            }
+            .Used(t) => {
+                let key = session_key(t.tool, t.profile, t.session_id)
+                let s = c.session(key)
+                if c.registered(t.tool, t.account, now) {
+                    s.tools.push(t.clone())
+                } else {
+                    s.unclean = true
+                }
+                let _ = c.sessions.insert(key.clone(), s)
+            }
+            .Point(m) => {
+                c.metrics_held.push(m.clone())
+            }
+        }
+    }
+}
+
+pub fn Collector.ready(mut c: Collector, now: i64) -> Vec<Ready> {
+    let out = Vec.new<Ready>()
+    let blocked = Set.new<str>()
+    let waiting = c.requests.clone()
+    waiting.sort_by { (a: Request, b: Request) -> Ordering => a.at.cmp(b.at) }
+    let held = Vec.new<Request>()
+    for q in waiting {
+        let key = session_key(q.tool, q.profile, q.session_id)
+        let s = c.session(key)
+        let verdict = decide(q, s.started_at(q), s.opened_at, c.registry, c.login(profile_key(q.tool, q.profile)), now)
+        if verdict == Verdict.Accept && blocked.contains(key) {
+            verdict = Verdict.Hold
+        }
+        match verdict {
+            .Accept => {
+                s.accepted.push(q.request_id.clone() ?? "")
+                out.push(.Req(q.clone()))
+            }
+            .Drop => {
+                s.unclean = true
+                c.discarded += 1u64
+            }
+            .Hold => {
+                let _ = blocked.insert(key.clone())
+                held.push(q.clone())
+            }
+        }
+        let _ = c.sessions.insert(key.clone(), s)
+    }
+    c.requests = held
+    let later = Vec.new<Metric>()
+    for m in c.metrics_held {
+        let verdict = decide_metric(m, c.registry, c.login(profile_key(m.tool, m.profile)), now)
+        match verdict {
+            .Accept => {
+                out.push(.Point(m.clone()))
+            }
+            .Hold => {
+                later.push(m.clone())
+            }
+            .Drop => {
+                c.discarded += 1u64
+            }
+        }
+    }
+    c.metrics_held = later
+    out
+}
+
+pub fn Collector.finish(mut c: Collector, item: Ready) -> Event needs { std.sys.Fs } {
+    match item {
+        .Point(m) => activity_event(m)
+        .Req(q) => c.finish_request(q)
+    }
+}
+
+fn Collector.finish_request(mut c: Collector, q: Request) -> Event needs { std.sys.Fs } {
+    let key = session_key(q.tool, q.profile, q.session_id)
+    let s = c.session(key)
+    let full = q.clone()
+    let x = Excerpt {}
+    if q.tool == Tool.ClaudeCode {
+        if claude_session(q.profile, q.session_id) is .Some(text) {
+            x = read_claude(text, q.request_id.clone() ?? "", q.prompt_id, s.accepted, s.prompt_ids())
+        }
+    } else {
+        full.provider = s.provider.clone()
+        let trace: Option<str> = .None
+        if s.prompt_before(q.at) is .Some(p) {
+            trace = p.trace_id.clone()
+        }
+        if codex_session(q.profile, q.session_id) is .Some(text) {
+            x = read_codex(text, trace, s.trace_ids())
+        }
+    }
+    if x.found && !x.proven {
+        s.unclean = true
+    }
+    let allowed = x.found && !s.unclean && !(q.query_source.clone() ?? "").contains("compact")
+    if q.tool == Tool.Codex {
+        allowed = allowed && s.opened_at.is_some() && s.last_of_turn(q.at, x.completed_at)
+    }
+    let content: Option<Content> = .None
+    if allowed {
+        content = .Some(build_content(x, s, q))
+        if x.prompt.is_some() {
+            if q.prompt_id.clone() is .Some(id) {
+                s.sent_prompts.push(id.clone())
+            }
+        }
+    }
+    let _ = c.sessions.insert(key.clone(), s)
+    request_event(full, move build_project(x), move content)
+}
+
+fn build_content(x: Excerpt, s: Session, q: Request) -> Content {
+    let tools = Vec.new<ToolEntry>()
+    for call in x.calls {
+        let success: Option<bool> = .None
+        if call.failed is .Some(f) {
+            success = .Some(!f)
+        }
+        let duration: Option<u64> = .None
+        for t in s.tools {
+            if t.call_id == call.id {
+                if t.success is .Some(ok) {
+                    success = .Some(ok)
+                }
+                duration = t.duration_ms
+            }
+        }
+        tools.push(ToolEntry {
+            name: clip(mask(call.name)),
+            success: success,
+            duration_ms: duration,
+            input: clean_text(call.input.clone()),
+            output: clean_text(call.output.clone()),
+        })
+    }
+    let repeated = false
+    if q.prompt_id.clone() is .Some(id) {
+        repeated = s.sent_prompts.contains(id)
+    }
+    let prompt: Option<str> = .None
+    if !repeated {
+        prompt = clean_text(x.prompt.clone())
+    }
+    Content {
+        prompt: prompt,
+        response: clean_text(x.response.clone()),
+        tools: tools,
+    }
+}
+
+fn build_project(x: Excerpt) -> Option<Project> needs { std.sys.Fs } {
+    let cwd = x.cwd.clone()?
+    let name: Option<str> = .None
+    for part in cwd.split("/") {
+        if !part.is_empty() {
+            name = .Some(mask(part))
+        }
+    }
+    let branch: Option<str> = .None
+    if x.branch.clone() is .Some(b) {
+        if b != "HEAD" {
+            branch = .Some(mask(b))
+        }
+    }
+    let repo = x.repo.clone()
+    if repo.is_none() {
+        repo = git_origin(cwd)
+    }
+    .Some(Project { name: name, path: .Some(mask(cwd)), repo: mask_opt(repo), branch: branch })
+}

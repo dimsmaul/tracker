@@ -1,0 +1,97 @@
+namespace tracker.desktop
+
+fn login(tool: str, dir: str, account: str) -> tracker.setup.ToolLogin {
+    tracker.setup.ToolLogin { tool: tool.clone(), dir: dir.clone(), supported: true, state: "logged_in", account: .Some(account.clone()) }
+}
+
+fn send(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+}
+
+test "key stays hidden while editing" {
+    assert mask("abc") == "***"
+    assert unmask("", "secret") == "secret"
+    assert unmask("abc", "***d") == "abcd"
+    assert unmask("abc", "**") == "ab"
+    assert unmask("abd", "**c*") == "abcd"
+    assert unmask("abc", "xyz") == "xyz"
+}
+
+test "registered and already installed profiles are chosen" {
+    let s = State {}
+    s.accounts.push(Account { tool: "codex", account: "ai@kantor.example" })
+    s.tools.push(login("codex", "/a", "ai@kantor.example"))
+    s.tools.push(login("codex", "/b", "saya@rumah.example"))
+    s.tools.push(login("claude_code", "/c", "saya@rumah.example"))
+    s.installed.push(profile_key("claude_code", "/c"))
+    let chosen = chosen_profiles(s)
+    assert chosen.len() == 2
+    assert chosen[0].dir == "/a"
+    assert chosen[1].dir == "/c"
+}
+
+test "cloud answer moves to tool list only while checking" {
+    let body = r#"{"user":"Rafi","key_name":"Rafi - MacBook","accounts":[]}"#
+    let s = State {}
+    apply(mut s, .Config { body: body.clone(), error: .None })
+    assert s.screen == .Setup
+    s.checking = true
+    apply(mut s, .Config { body: "", error: .Some(.Rejected) })
+    assert s.error == "The cloud rejected the key."
+    assert s.screen == .Setup
+    s.checking = true
+    apply(mut s, .Config { body: body, error: .None })
+    assert s.screen == .Tools
+    assert s.user == "Rafi"
+}
+
+test "one picker at a time, choosing and clearing" {
+    let s = State {}
+    send(mut s, .TogglePicker(.Date))
+    send(mut s, .TogglePicker(.Tool))
+    assert s.picker == .Some(.Tool)
+    send(mut s, .Choose("Codex"))
+    assert s.picker == .None
+    assert s.filters.tool == "Codex"
+    send(mut s, .TogglePicker(.Tool))
+    send(mut s, .TogglePicker(.Tool))
+    assert s.picker == .None
+    send(mut s, .ProjectFilter("we"))
+    assert s.picker == .Some(.Project)
+    assert filtered(s.filters)
+    send(mut s, .ClearFilters)
+    assert !filtered(s.filters)
+    assert s.picker == .None
+}
+
+test "install only after consent" {
+    let s = State {}
+    send(mut s, .Agree)
+    assert s.effects.is_empty()
+    send(mut s, .ToConsent)
+    send(mut s, .Agree)
+    assert s.effects.len() == 1
+    assert !s.busy.is_empty()
+}
+
+test "silent Background drops old numbers" {
+    let body = r#"{"state":"running","user":"Rafi","last_sent_at":null,"queued":0,"sent_today":42,"discarded":18,"accounts":[],"profiles":[]}"#
+    let s = State {}
+    apply(mut s, .Status { body: body, error: .None })
+    assert s.status.is_some()
+    apply(mut s, .Status { body: "", error: .Some(.Unreachable) })
+    assert s.status.is_none()
+    assert s.silent
+}
+
+test "sent pages append and errors clear the list" {
+    let body = r#"{"items":[{"cursor":2,"status":"queued","sent_at":null,"body":"{}"}],"next":2}"#
+    let s = State {}
+    apply(mut s, .Sent { body: body.clone(), error: .None, more: false })
+    apply(mut s, .Sent { body: body, error: .None, more: true })
+    assert s.rows.len() == 2
+    assert (s.next ?? 0) == 2
+    apply(mut s, .Sent { body: "", error: .Some(.Unreachable), more: false })
+    assert s.rows.is_empty()
+}

@@ -1,0 +1,127 @@
+namespace tracker.core
+
+const WIB_MS: i64 = 25200000
+const DAY_MS: i64 = 86400000
+
+@derive(std.Json)
+pub struct Usage {
+    requests: u64 = 0
+    tokens_input: Option<u64> = .None
+    tokens_output: Option<u64> = .None
+    tokens_cache_read: Option<u64> = .None
+    tokens_cache_write: Option<u64> = .None
+    cost_usd_estimate: Option<f64> = .None
+    requests_with_cost: u64 = 0
+}
+
+@derive(std.Json)
+pub struct DayUsage {
+    day: str
+    usage: Usage
+}
+
+@derive(std.Json)
+pub struct NamedUsage {
+    name: Option<str>
+    usage: Usage
+}
+
+@derive(std.Json)
+pub struct UsageReport {
+    days: Vec<DayUsage>
+    total: Usage
+    tools: Vec<NamedUsage>
+    models: Vec<NamedUsage>
+    projects: Vec<NamedUsage>
+}
+
+fn plus(sum: Option<u64>, value: Option<u64>) -> Option<u64> {
+    let .Some(v) = value else { return sum }
+    .Some((sum ?? 0u64) + v)
+}
+
+fn tally(mut u: Usage, r: RequestBody) {
+    u.requests += 1u64
+    u.tokens_input = plus(u.tokens_input, r.tokens_input)
+    u.tokens_output = plus(u.tokens_output, r.tokens_output)
+    u.tokens_cache_read = plus(u.tokens_cache_read, r.tokens_cache_read)
+    u.tokens_cache_write = plus(u.tokens_cache_write, r.tokens_cache_write)
+    if r.cost_usd_estimate is .Some(cost) {
+        u.cost_usd_estimate = .Some((u.cost_usd_estimate ?? 0.0) + cost)
+        u.requests_with_cost += 1u64
+    }
+}
+
+fn zero_when_empty(mut u: Usage) {
+    if u.requests == 0u64 {
+        u.tokens_input = .Some(0u64)
+        u.tokens_output = .Some(0u64)
+        u.tokens_cache_read = .Some(0u64)
+        u.tokens_cache_write = .Some(0u64)
+        u.cost_usd_estimate = .Some(0.0)
+    }
+}
+
+fn tokens_of(u: Usage) -> u64 {
+    (u.tokens_input ?? 0u64) + (u.tokens_output ?? 0u64) + (u.tokens_cache_read ?? 0u64) + (u.tokens_cache_write ?? 0u64)
+}
+
+fn group(mut groups: Vec<NamedUsage>, name: Option<str>, r: RequestBody) {
+    let wanted = name.clone() ?? ""
+    for i in 0..groups.len() {
+        if (groups[i].name.clone() ?? "") == wanted {
+            tally(mut groups[i].usage, r)
+            return
+        }
+    }
+    let usage = Usage {}
+    tally(mut usage, r)
+    groups.push(NamedUsage { name: name.clone(), usage: usage })
+}
+
+fn rank(mut groups: Vec<NamedUsage>) {
+    std.Vec.sort_by_key(mut groups, { g => std.u64.MAX - tokens_of(g.usage) })
+}
+
+fn known(name: str) -> Option<str> {
+    if name.is_empty() { .None } else { .Some(name.clone()) }
+}
+
+pub fn store_usage(now: i64) -> UsageReport needs { sql.Db } fails { sql.Error } {
+    let first = (now + WIB_MS) / DAY_MS - 6
+    let days = Vec.new<DayUsage>()
+    for i in 0..7 {
+        let day = format_ms((first + i.to_i64()) * DAY_MS)
+        days.push(DayUsage { day: day[0u64..10u64].clone(), usage: Usage {} })
+    }
+    let total = Usage {}
+    let tools = Vec.new<NamedUsage>()
+    let models = Vec.new<NamedUsage>()
+    let projects = Vec.new<NamedUsage>()
+    let rows = sql.query_as<Stored>("SELECT seq, id, tool, account, occurred_ms, created_ms, sent_ms, status, body FROM events WHERE status != 'rejected' AND occurred_ms >= ? AND occurred_ms < ? ORDER BY seq", [
+        .Int(first * DAY_MS - WIB_MS),
+        .Int((first + 7) * DAY_MS - WIB_MS),
+    ])?
+    for row in rows {
+        let event = std.json.decode<Event>(row.body) catch { _ => continue }
+        let .Some(r) = event.request else { continue }
+        let i = ((row.occurred_ms + WIB_MS) / DAY_MS - first).to_u64()
+        tally(mut days[i].usage, r)
+        tally(mut total, r)
+        group(mut tools, known(event.tool), r)
+        group(mut models, known(r.model), r)
+        let project: Option<str> = .None
+        if event.project is .Some(p) {
+            project = p.name.clone()
+        }
+        group(mut projects, project, r)
+    }
+    for i in 0..days.len() {
+        zero_when_empty(mut days[i].usage)
+    }
+    zero_when_empty(mut total)
+    rank(mut tools)
+    rank(mut models)
+    rank(mut projects)
+    UsageReport { days: days, total: total, tools: tools, models: models, projects: projects }
+}

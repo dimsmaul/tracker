@@ -1,0 +1,372 @@
+namespace tracker.desktop
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Setup
+    Tools
+    Consent
+    Result
+    Status
+    Sent
+    Remove
+    Removed
+    Usage
+    Settings
+}
+
+pub enum Msg {
+    Url(str)
+    Key(str)
+    Setup
+    ToConsent
+    Agree
+    Cancel
+    AddTool
+    Done
+    ShowUsage
+    ShowStatus
+    ShowSent
+    ShowRemove
+    ShowSettings
+    ConfirmRemove
+    Refresh
+    Tick
+    Reload
+    More
+    TogglePicker(Picker)
+    ClosePicker
+    Choose(str)
+    ClearFilters
+    AccountFilter(str)
+    ProjectFilter(str)
+    Open(u64)
+    MoreLines
+    Pick(Theme)
+    Appearance
+}
+
+pub enum Effect {
+    Start
+    Check
+    CheckSaved
+    Refresh
+    LoadSent(bool)
+    Install
+    Uninstall
+    SaveTheme
+    Appearance
+}
+
+pub enum Outcome {
+    Config { body: str, error: Option<NetError> }
+    Status { body: str, error: Option<NetError> }
+    Sent { body: str, error: Option<NetError>, more: bool }
+    Usage { body: str, error: Option<NetError> }
+}
+
+pub struct State {
+    pub screen: Screen = .Setup
+    pub url: str = ""
+    pub key: str = ""
+    pub user: str = ""
+    pub cloud: str = ""
+    pub accounts: Vec<Account> = []
+    pub tools: Vec<tracker.setup.ToolLogin> = []
+    pub installed: Vec<str> = []
+    pub results: Vec<tracker.setup.InstallResult> = []
+    pub failures: Vec<str> = []
+    pub status: Option<LocalStatus> = .None
+    pub silent: bool = false
+    pub rows: Vec<Row> = []
+    pub next: Option<i64> = .None
+    pub filters: Filters = Filters {}
+    pub picker: Option<Picker> = .None
+    pub today: str = ""
+    pub yesterday: str = ""
+    pub open: Option<u64> = .None
+    pub shown: u64 = 200
+    pub error: str = ""
+    pub sent_error: str = ""
+    pub usage: Option<UsageReport> = .None
+    pub usage_error: str = ""
+    pub usage_inflight: bool = false
+    pub busy: str = ""
+    pub checking: bool = false
+    pub status_inflight: bool = false
+    pub waiting: u64 = 0
+    pub ticks: u64 = 0
+    pub effects: Vec<Effect> = []
+    pub theme: Theme = .System
+    pub system_dark: bool = false
+}
+
+pub fn is_dark(s: State) -> bool {
+    match s.theme {
+        .System => s.system_dark
+        .Light => false
+        .Dark => true
+    }
+}
+
+pub fn profile_key(tool: str, dir: str) -> str {
+    "$tool|$dir"
+}
+
+pub fn tool_match(t: tracker.setup.ToolLogin, accounts: Vec<Account>) -> str {
+    match_label(t.supported, t.state, t.tool, t.account, accounts)
+}
+
+pub fn is_installed(s: State, t: tracker.setup.ToolLogin) -> bool {
+    s.installed.contains(profile_key(t.tool, t.dir))
+}
+
+pub fn chosen_profiles(s: State) -> Vec<tracker.setup.ToolLogin> {
+    let out: Vec<tracker.setup.ToolLogin> = []
+    for t in s.tools {
+        if is_installed(s, t) || tool_match(t, s.accounts) == "Tracked" {
+            out.push(t.clone())
+        }
+    }
+    out
+}
+
+pub fn mask(key: str) -> str {
+    let out = ""
+    for _ in 0..key.len() {
+        out.push("*")
+    }
+    out
+}
+
+pub fn unmask(old: str, shown: str) -> str {
+    let n = shown.len()
+    let head: u64 = 0
+    while head < n && shown.byte(head) == '*' {
+        head += 1
+    }
+    if head == n {
+        let keep = old.floor_char_boundary(std.num.min(n, old.len()))
+        return old[0..keep].clone()
+    }
+    let tail: u64 = 0
+    while shown.byte(n - 1 - tail) == '*' {
+        tail += 1
+    }
+    let front = old.floor_char_boundary(std.num.min(head, old.len()))
+    let back = old.floor_char_boundary(old.len() - std.num.min(tail, old.len() - front))
+    let out = old[0..front].clone()
+    out.push(shown[head..n - tail])
+    out.push(old[back..old.len()])
+    out
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        Msg.Url(value) => s.url = value
+        Msg.Key(value) => s.key = unmask(s.key, value)
+        Msg.Setup => {
+            if !s.checking {
+                s.error = ""
+                s.effects.push(.Check)
+            }
+        }
+        Msg.ToConsent => s.screen = .Consent
+        Msg.Agree => {
+            if s.screen == .Consent && s.busy.is_empty() {
+                s.busy = "Installing. The window does not respond until it finishes."
+                s.ticks = 0
+                s.effects.push(.Install)
+            }
+        }
+        Msg.Cancel => {
+            s.key = ""
+            s.checking = false
+            s.effects.push(.Start)
+        }
+        Msg.AddTool => {
+            if !s.checking {
+                s.error = ""
+                s.effects.push(.CheckSaved)
+            }
+        }
+        Msg.Done => s.effects.push(.Start)
+        Msg.ShowUsage => {
+            s.screen = .Usage
+            s.effects.push(.Refresh)
+        }
+        Msg.ShowStatus => {
+            s.screen = .Status
+            s.error = ""
+            s.effects.push(.Refresh)
+        }
+        Msg.ShowSent => {
+            s.screen = .Sent
+            s.rows.clear()
+            s.next = .None
+            s.open = .None
+            s.sent_error = ""
+            s.picker = .None
+            s.effects.push(.LoadSent(false))
+        }
+        Msg.ShowRemove => s.screen = .Remove
+        Msg.ShowSettings => {
+            s.screen = .Settings
+            s.effects.push(.Refresh)
+        }
+        Msg.ConfirmRemove => {
+            if s.screen == .Remove && s.busy.is_empty() {
+                s.busy = "Removing. The window does not respond until it finishes."
+                s.ticks = 0
+                s.effects.push(.Uninstall)
+            }
+        }
+        Msg.Refresh => s.effects.push(.Refresh)
+        Msg.Tick => s.ticks += 1
+        Msg.Reload => {
+            s.open = .None
+            s.effects.push(.LoadSent(false))
+        }
+        Msg.More => s.effects.push(.LoadSent(true))
+        Msg.TogglePicker(picker) => s.picker = if s.picker == .Some(picker) { .None } else { .Some(picker) }
+        Msg.ClosePicker => s.picker = .None
+        Msg.Choose(value) => {
+            if s.picker is .Some(picker) {
+                match picker {
+                    .Date => s.filters.date = value
+                    .Tool => s.filters.tool = value
+                    .Account => s.filters.account = value
+                    .Project => s.filters.project = value
+                }
+                s.picker = .None
+                s.open = .None
+            }
+        }
+        Msg.ClearFilters => {
+            s.filters = Filters {}
+            s.picker = .None
+            s.open = .None
+        }
+        Msg.AccountFilter(value) => {
+            s.filters.account = value
+            s.picker = .Some(.Account)
+            s.open = .None
+        }
+        Msg.ProjectFilter(value) => {
+            s.filters.project = value
+            s.picker = .Some(.Project)
+            s.open = .None
+        }
+        Msg.Open(i) => {
+            s.open = if (s.open ?? std.u64.MAX) == i { .None } else { .Some(i) }
+            s.shown = 200
+        }
+        Msg.MoreLines => s.shown += 200
+        Msg.Pick(theme) => {
+            s.theme = theme
+            s.effects.push(.SaveTheme)
+            if theme == .System {
+                s.effects.push(.Appearance)
+            }
+        }
+        Msg.Appearance => s.effects.push(.Appearance)
+    }
+}
+
+fn cloud_error(e: NetError) -> str {
+    match e {
+        .Rejected => "The cloud rejected the key."
+        .Unreachable => "The cloud cannot be reached."
+        .Bad => "The cloud answer was not recognised."
+        .Missing => "The cloud address does not answer as a tracker cloud."
+    }
+}
+
+fn apply_config(mut s: State, body: str, error: Option<NetError>) {
+    if !s.checking {
+        return
+    }
+    s.checking = false
+    if error is .Some(e) {
+        s.error = cloud_error(e)
+        return
+    }
+    match try std.json.decode<CloudConfig>(body) {
+        .Ok(c) => {
+            s.user = c.user.clone()
+            s.accounts = c.accounts.clone()
+            s.error = ""
+            s.screen = .Tools
+        }
+        .Err(_) => s.error = cloud_error(.Bad)
+    }
+}
+
+fn apply_status(mut s: State, body: str, error: Option<NetError>) {
+    s.status_inflight = false
+    s.status = .None
+    s.silent = true
+    if error.is_some() {
+        return
+    }
+    match try std.json.decode<LocalStatus>(body) {
+        .Ok(st) => {
+            s.status = .Some(st.clone())
+            s.silent = false
+        }
+        .Err(_) => {}
+    }
+}
+
+fn apply_sent(mut s: State, body: str, error: Option<NetError>, more: bool) {
+    if !more {
+        s.rows.clear()
+        s.next = .None
+        s.open = .None
+    }
+    if error.is_some() {
+        s.sent_error = "The Background service is not responding."
+        return
+    }
+    match try std.json.decode<Page>(body) {
+        .Ok(page) => {
+            for item in page.items {
+                s.rows.push(row_from(item))
+            }
+            s.next = page.next
+            s.sent_error = ""
+        }
+        .Err(_) => s.sent_error = "The Background answer was not recognised."
+    }
+}
+
+fn apply_usage(mut s: State, body: str, error: Option<NetError>) {
+    s.usage_inflight = false
+    if error is .Some(e) {
+        if e == .Missing {
+            s.usage = .None
+            s.usage_error = "The Background service on this laptop is an older version without usage totals. Remove this laptop in Settings, then set up again with this app."
+        } else {
+            s.usage_error = "The Background service is not responding."
+        }
+        return
+    }
+    match try std.json.decode<UsageReport>(body) {
+        .Ok(report) => {
+            s.usage = .Some(report.clone())
+            s.usage_error = ""
+        }
+        .Err(_) => s.usage_error = "The Background answer was not recognised."
+    }
+}
+
+pub fn apply(mut s: State, o: Outcome) {
+    if s.waiting > 0 {
+        s.waiting -= 1
+    }
+    match o {
+        .Config { body, error } => apply_config(mut s, body, error)
+        .Status { body, error } => apply_status(mut s, body, error)
+        .Sent { body, error, more } => apply_sent(mut s, body, error, more)
+        .Usage { body, error } => apply_usage(mut s, body, error)
+    }
+}

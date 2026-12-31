@@ -1,0 +1,73 @@
+namespace tracker.core
+
+pub fn codex_record(profile: str, attrs: Map<str, str>, trace: Option<str>) -> Option<Record> {
+    let name = text_of(attrs, "event.name")?
+    let session = text_of(attrs, "conversation.id")?
+    let stamp = text_of(attrs, "event.timestamp")?
+    let at = parse_ms(stamp)?
+    let account = account_of(attrs)
+    if name == "codex.conversation_starts" {
+        return .Some(.Start(SessionStart {
+            profile: profile.clone(),
+            session_id: session,
+            at: at,
+            account: account,
+            provider: std.text.ascii_lower_str(text_of(attrs, "provider_name") ?? ""),
+        }))
+    }
+    if name == "codex.user_prompt" {
+        return .Some(.Ask(Prompt {
+            tool: .Codex,
+            profile: profile.clone(),
+            session_id: session,
+            at: at,
+            account: account,
+            trace_id: trace.clone(),
+        }))
+    }
+    if name == "codex.tool_result" {
+        let call_id = text_of(attrs, "call_id")?
+        return .Some(.Used(ToolResult {
+            tool: .Codex,
+            profile: profile.clone(),
+            session_id: session,
+            call_id: call_id,
+            account: account,
+            success: success_of(attrs),
+            duration_ms: number_of(attrs, "duration_ms"),
+        }))
+    }
+    if name != "codex.sse_event" || (text_of(attrs, "event.kind") ?? "") != "response.completed" {
+        return .None
+    }
+    let error = text_of(attrs, "error.message")
+    let cached = number_of(attrs, "cached_token_count")
+    let written = number_of(attrs, "cache_write_token_count")
+    let model = text_of(attrs, "model")?
+    .Some(.Req(Request {
+        tool: .Codex,
+        profile: profile.clone(),
+        session_id: session,
+        at: at,
+        request_id: .Some(stamp.clone()),
+        occurred_at: stamp.clone(),
+        model: model,
+        account: account,
+        tool_version: text_of(attrs, "app.version"),
+        tokens_input: uncached(number_of(attrs, "input_token_count"), (cached ?? 0u64) + (written ?? 0u64)),
+        tokens_output: number_of(attrs, "output_token_count"),
+        tokens_cache_read: cached,
+        tokens_cache_write: written,
+        tokens_reasoning: number_of(attrs, "reasoning_token_count"),
+        ttft_ms: number_of(attrs, "ttft_ms"),
+        failed: error.is_some(),
+        error: error.clone(),
+        reasoning_effort: text_of(attrs, "model_reasoning_effort"),
+        service_tier: text_of(attrs, "service_tier"),
+    }))
+}
+
+fn uncached(total: Option<u64>, cache: u64) -> Option<u64> {
+    let t = total?
+    .Some(if t > cache { t - cache } else { 0u64 })
+}

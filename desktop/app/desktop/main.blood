@@ -1,0 +1,267 @@
+namespace tracker.desktop
+
+pub enum Job {
+    Config { url: str, key: str }
+    Status { url: str, token: str }
+    Sent { url: str, token: str, more: bool }
+    Usage { url: str, token: str }
+}
+
+fn fetch(url: str, header: str, value: str) -> (str, Option<NetError>) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    match try get_body(url, header, value) {
+        .Ok(body) => (body.clone(), .None)
+        .Err(e) => ("", .Some(e))
+    }
+}
+
+fn work(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>) needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    while true {
+        let job = std.sync.Channel.recv(jobs) catch { std.sync.ChannelClosed { .. } => break }
+        let done: Outcome = match job {
+            .Config { url, key } => {
+                let (body, error) = fetch("$url/v1/config", "authorization", "Bearer $key")
+                .Config { body: body, error: error }
+            }
+            .Status { url, token } => {
+                let (body, error) = fetch(url, "x-tracker-token", token)
+                .Status { body: body, error: error }
+            }
+            .Sent { url, token, more } => {
+                let (body, error) = fetch(url, "x-tracker-token", token)
+                .Sent { body: body, error: error, more: more }
+            }
+            .Usage { url, token } => {
+                let (body, error) = fetch(url, "x-tracker-token", token)
+                .Usage { body: body, error: error }
+            }
+        }
+        let _ = std.sync.Channel.send(results, move done)
+    }
+}
+
+fn saved_settings() -> Option<tracker.setup.Settings> needs { std.sys.Env, std.sys.Fs } {
+    .Some(tracker.setup.load_settings() catch { _ => return .None })
+}
+
+fn saved_key() -> Option<str> needs { ui.desktop.CredentialHost } {
+    .Some(tracker.setup.load_key() catch { _ => return .None })
+}
+
+fn installed_keys(settings: tracker.setup.Settings) -> Vec<str> {
+    [profile_key(p.tool, p.dir) for p in settings.profiles]
+}
+
+fn submit(mut s: State, jobs: std.sync.Channel<Job>, move job: Job) {
+    let _ = std.sync.Channel.send(jobs, move job)
+    s.waiting += 1
+}
+
+fn check(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Env, std.sys.Fs } {
+    let url = clean_url(s.url)
+    if !url_allowed(url) {
+        s.error = "The cloud address must use https. http is only allowed for 127.0.0.1 or localhost."
+        return
+    }
+    if s.key.is_empty() {
+        s.error = "Enter the key."
+        return
+    }
+    s.url = url.clone()
+    s.tools = tracker.setup.scan_tools()
+    if saved_settings() is .Some(settings) {
+        s.installed = installed_keys(settings)
+    } else {
+        s.installed.clear()
+    }
+    s.checking = true
+    let key = s.key.clone()
+    submit(mut s, jobs, .Config { url: url, key: key })
+}
+
+fn load_usage(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(settings) = saved_settings() else {
+        s.usage_error = "The Background service is not responding."
+        return
+    }
+    if !s.usage_inflight {
+        s.usage_inflight = true
+        let port = settings.port
+        submit(mut s, jobs, .Usage { url: "http://127.0.0.1:$port/local/usage", token: settings.desktop_token.clone() })
+    }
+}
+
+fn refresh(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Env, std.sys.Fs } {
+    if s.screen == .Usage {
+        load_usage(mut s, jobs)
+    } else if s.screen != .Settings && s.screen != .Remove {
+        s.tools = tracker.setup.scan_tools()
+    }
+    if s.screen != .Usage && s.screen != .Status && s.screen != .Sent && s.screen != .Settings && s.screen != .Remove {
+        return
+    }
+    let .Some(settings) = saved_settings() else {
+        s.status = .None
+        s.silent = true
+        return
+    }
+    s.installed = installed_keys(settings)
+    s.cloud = settings.cloud_url.clone()
+    if !s.status_inflight {
+        s.status_inflight = true
+        let port = settings.port
+        submit(mut s, jobs, .Status { url: "http://127.0.0.1:$port/local/status", token: settings.desktop_token.clone() })
+    }
+}
+
+fn date_from_now(offset: i64) -> str needs { std.sys.Clock } {
+    let shifted = std.time.add(std.sys.Clock.wall(), std.time.seconds(25200 + offset)) catch { _ => return "" }
+    std.time.format_date(std.time.utc(shifted).date)
+}
+
+fn load_sent(mut s: State, jobs: std.sync.Channel<Job>, more: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    s.today = date_from_now(0)
+    s.yesterday = date_from_now(-86400)
+    let .Some(settings) = saved_settings() else {
+        s.sent_error = "The Background service is not responding."
+        return
+    }
+    let port = settings.port
+    let url = "http://127.0.0.1:$port/local/sent?limit=50"
+    if more {
+        let .Some(before) = s.next else {
+            return
+        }
+        url.push("&before=$before")
+        s.next = .None
+    }
+    submit(mut s, jobs, .Sent { url: url, token: settings.desktop_token.clone(), more: more })
+}
+
+fn start(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Env, std.sys.Fs } {
+    s.key = ""
+    s.error = ""
+    s.results.clear()
+    if saved_settings().is_some() {
+        s.screen = .Usage
+        refresh(mut s, jobs)
+    } else {
+        s.screen = .Setup
+    }
+}
+
+fn system_dark() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/defaults")
+    cmd.args.push("read")
+    cmd.args.push("-g")
+    cmd.args.push("AppleInterfaceStyle")
+    let out = std.sys.Process.run(cmd) catch { _ => return false }
+    out.stdout.trim() == "Dark"
+}
+
+fn run_effect(mut s: State, effect: Effect, jobs: std.sync.Channel<Job>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random,ui.desktop.CredentialHost, tracker.setup.Launchd } {
+    match effect {
+        .Start => start(mut s, jobs)
+        .Check => check(mut s, jobs)
+        .CheckSaved => {
+            let .Some(settings) = saved_settings() else {
+                s.error = "The settings cannot be read."
+                return
+            }
+            let .Some(key) = saved_key() else {
+                s.error = "The key cannot be read from Keychain."
+                return
+            }
+            s.url = settings.cloud_url.clone()
+            s.key = key.clone()
+            check(mut s, jobs)
+        }
+        .Refresh => refresh(mut s, jobs)
+        .Appearance => s.system_dark = system_dark()
+        .SaveTheme => {
+            let _ = save_theme(tracker.setup.settings_dir(), s.theme)
+        }
+        .LoadSent(more) => {
+            refresh(mut s, jobs)
+            load_sent(mut s, jobs, more)
+        }
+        .Install => {
+            s.results = tracker.setup.install(s.url, s.key, chosen_profiles(s))
+            s.key = ""
+            s.busy = ""
+            s.screen = .Result
+        }
+        .Uninstall => {
+            s.failures = tracker.setup.uninstall()
+            s.status = .None
+            s.rows.clear()
+            s.installed.clear()
+            s.busy = ""
+            s.screen = .Removed
+        }
+    }
+}
+
+fn step(mut s: State, jobs: std.sync.Channel<Job>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,std.sys.Random, ui.desktop.CredentialHost, tracker.setup.Launchd } {
+    if !s.busy.is_empty() && s.ticks < 2 {
+        return false
+    }
+    let todo = std.mem.take(mut s.effects)
+    if todo.is_empty() {
+        return false
+    }
+    for effect in todo {
+        run_effect(mut s, effect, jobs)
+    }
+    true
+}
+
+fn window(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process,std.sys.Random, ui.desktop.CredentialHost, tracker.setup.Launchd, ui.WindowHost } {
+    let state = State {}
+    state.theme = load_theme(tracker.setup.settings_dir())
+    state.system_dark = system_dark()
+    start(mut state, jobs)
+    let r = ui.app.Runner.open<u8, Msg>()
+    defer r.close()
+    while r.next(mut state, shell, draw, update) {
+        let changed = false
+        while true {
+            match std.sync.Channel.try_recv(results) {
+                .Ok(outcome) => {
+                    apply(mut state, outcome)
+                    changed = true
+                }
+                .Err(_) => break
+            }
+        }
+        if step(mut state, jobs) {
+            changed = true
+        }
+        if changed {
+            r.invalidate(0u8)
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
+    provide { std.tasks.PoolTasks } {
+        provide { tls.awslc.Sys } {
+            provide { tls.awslc.Live, http.DnsLookup } {
+                provide { ui.desktop.KeychainSys } {
+                    provide { ui.desktop.CredentialHost.Live, tracker.setup.Launchd.Live, ui.WindowHost } {
+                        let jobs = std.sync.Channel.unbounded<Job>()
+                        let results = std.sync.Channel.unbounded<Outcome>()
+                        scope {
+                            let worker = fork { work(jobs, results) }
+                            window(jobs, results)
+                            std.sync.Channel.close(jobs)
+                            let _ = worker.join()
+                        }
+                        std.sync.Channel.release(move jobs)
+                        std.sync.Channel.release(move results)
+                    }
+                }
+            }
+        }
+    }
+    0
+}

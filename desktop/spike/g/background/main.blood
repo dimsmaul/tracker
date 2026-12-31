@@ -1,0 +1,72 @@
+namespace g.background
+
+layer Api: http.App needs { sql.Db, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/v1/logs", 1)?
+        b.add(.Post, "/cloud", 2)?
+    }
+    fn handle(mut req: http.Request) -> http.Response {
+        match req.route_id() {
+            1 => {
+                let body = std.text.from_utf8_slice(req.body_bytes()) catch { std.Malformed { .. } => return http.Response.text(400, "bad utf8") }
+                let _ = sql.exec("INSERT INTO queue (body) VALUES (?)", [.Text(body)]) catch { _ => return http.Response.text(500, "db") }
+                http.Response.text(200, "{}")
+            }
+            2 => {
+                let auth = req.header("authorization") ?? "none"
+                std.sys.Stdio.eprintln("cloud got bytes=${req.body_bytes().len()} auth=${auth.len()}")
+                http.Response.text(200, "ok")
+            }
+            _ => http.Response.text(404, "not found")
+        }
+    }
+}
+
+@derive(sql.Row)
+struct Item {
+    id: i64
+    body: str
+}
+
+fn send_once() -> u64 needs { sql.Db, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { sql.Error, http.ClientError, http.InvalidHeader } {
+    let rows = sql.query_as<Item>("SELECT id, body FROM queue ORDER BY id LIMIT 20", [])?
+    for row in rows {
+        let req = http.ClientRequest.post("http://127.0.0.1:18432/cloud").with_header("authorization", "Bearer test")?.with_json_body(row.body.clone())
+        let _ = http.get_text(req, http.StreamConfig { allow_http: true, allow_private_ips: true })?
+        let _ = sql.exec("DELETE FROM queue WHERE id = ?", [.Int(row.id)])?
+    }
+    rows.len()
+}
+
+fn try_send() -> Option<u64> needs { sql.Db, http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } {
+    .Some(send_once() catch { _ => return .None })
+}
+
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { std.sys.IoError, sql.Error, http.RouteConflict, http.ClientError, http.InvalidHeader, std.tasks.Cancelled } {
+    provide { std.tasks.PoolTasks } {
+        provide { sql.sqlite.Open("bg.db", sql.sqlite.OpenOptions {}) } {
+            sql.exec_script("CREATE TABLE IF NOT EXISTS queue (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")?
+            provide { tls.awslc.Sys } {
+                provide { tls.awslc.Live, http.tls.Live, http.DnsLookup } {
+                    scope {
+                        let server = fork {
+                            provide { Api } {
+                                http.serve(18432) catch {
+                                    _ => std.sys.Stdio.eprintln("serve stopped")
+                                }
+                            }
+                        }
+                        for _ in 0..6 {
+                            std.tasks.sleep(std.time.seconds(1)) catch { _ => break }
+                            match try_send() {
+                                .Some(n) => std.sys.Stdio.eprintln("sent=$n")
+                                .None => std.sys.Stdio.eprintln("send failed")
+                            }
+                        }
+                        server.cancel()
+                    }
+                }
+            }
+        }
+    }
+}

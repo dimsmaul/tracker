@@ -1,0 +1,202 @@
+namespace tracker.core
+
+@derive(Copy, Eq, Show)
+pub enum Status {
+    Queued
+    Accepted
+    Duplicate
+    Rejected
+}
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Queued => "queued"
+        .Accepted => "accepted"
+        .Duplicate => "duplicate"
+        .Rejected => "rejected"
+    }
+}
+
+pub fn status_from(name: str) -> Option<Status> {
+    if name == "accepted" {
+        return .Some(Status.Accepted)
+    }
+    if name == "duplicate" {
+        return .Some(Status.Duplicate)
+    }
+    if name == "rejected" {
+        return .Some(Status.Rejected)
+    }
+    .None
+}
+
+@derive(sql.Row)
+pub struct Stored {
+    seq: i64
+    id: str
+    tool: str
+    account: str
+    occurred_ms: i64
+    created_ms: i64
+    sent_ms: i64
+    status: str
+    body: str
+}
+
+@derive(std.Json)
+pub struct SentItem {
+    cursor: i64
+    status: str
+    sent_at: Option<str>
+    body: str
+}
+
+@derive(std.Json)
+pub struct SentPage {
+    items: Vec<SentItem>
+    next: Option<i64>
+}
+
+pub struct Counts {
+    queued: u64
+    sent_today: u64
+    last_sent_at: Option<str>
+}
+
+fn restrict(mode: str, path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("/bin/chmod")
+    cmd.args.push(mode.clone())
+    cmd.args.push(path.clone())
+    let _ = std.sys.Process.run(cmd)?
+}
+
+pub fn prepare_store(dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if !(std.sys.Fs.exists(dir)?) {
+        std.sys.Fs.create_dir_mode(dir, 448u32)?
+    }
+    let path = "${dir}/tracker.db"
+    if !(std.sys.Fs.exists(path)?) {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), std.sys.OpenHow.CreateNew, 384u32)?
+        std.sys.Fs.close(move fd)?
+    }
+    restrict("700", dir)?
+    restrict("600", path)?
+    path
+}
+
+pub fn store_init() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, tool TEXT NOT NULL, account TEXT NOT NULL, occurred_ms INTEGER NOT NULL, created_ms INTEGER NOT NULL, sent_ms INTEGER NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL)")?
+}
+
+pub fn store_put(e: Event, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT OR IGNORE INTO events (id, tool, account, occurred_ms, created_ms, sent_ms, status, body) VALUES (?, ?, ?, ?, ?, 0, 'queued', ?)", [
+        .Text(e.id.clone()),
+        .Text(e.tool.clone()),
+        .Text(e.account.clone()),
+        .Int(parse_ms(e.occurred_at) ?? 0),
+        .Int(now),
+        .Text(std.json.encode(e)),
+    ])?
+}
+
+pub fn store_history() -> Vec<Stored> needs { sql.Db } fails { sql.Error } {
+    sql.query_as<Stored>("SELECT seq, id, tool, account, occurred_ms, created_ms, sent_ms, status, body FROM events ORDER BY seq", [])?
+}
+
+pub fn store_batch() -> Vec<Stored> needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<Stored>("SELECT seq, id, tool, account, occurred_ms, created_ms, sent_ms, status, body FROM events WHERE status = 'queued' ORDER BY seq LIMIT 100", [])?
+    let out = Vec.new<Stored>()
+    let size = 0u64
+    for r in rows {
+        size += r.body.len() + 1u64
+        if size > 4000000u64 && !out.is_empty() {
+            break
+        }
+        out.push(r.clone())
+    }
+    out
+}
+
+pub fn request_body(rows: Vec<Stored>) -> str {
+    let bodies = Vec.new<str>()
+    for r in rows {
+        bodies.push(r.body.clone())
+    }
+    let joined = std.text.join(bodies, ",")
+    "{\"events\":[${joined}]}"
+}
+
+pub fn store_mark(id: str, status: Status, now: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("UPDATE events SET status = ?, sent_ms = ? WHERE id = ?", [.Text(status.name()), .Int(now), .Text(id.clone())])?
+}
+
+pub fn store_sent(limit: u64, before: Option<i64>) -> SentPage needs { sql.Db } fails { sql.Error } {
+    let size = std.num.clamp(limit, 1u64, 500u64)
+    let rows = sql.query_as<Stored>("SELECT seq, id, tool, account, occurred_ms, created_ms, sent_ms, status, body FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ?", [
+        .Int(before ?? 9000000000000000),
+        .Int(size.to_i64() + 1),
+    ])?
+    let items = Vec.new<SentItem>()
+    let next: Option<i64> = .None
+    let last: i64 = 0
+    for r in rows {
+        if items.len() == size {
+            next = .Some(last)
+            break
+        }
+        last = r.seq
+        let status = if r.status == "queued" || r.status == "rejected" { r.status.clone() } else { "sent" }
+        let sent_at: Option<str> = .None
+        if r.status != "queued" {
+            sent_at = .Some(format_ms(r.sent_ms))
+        }
+        items.push(SentItem { cursor: r.seq, status: status, sent_at: sent_at, body: r.body.clone() })
+    }
+    SentPage { items: items, next: next }
+}
+
+pub fn store_counts(day_start: i64) -> Counts needs { sql.Db } fails { sql.Error } {
+    let queued = 0u64
+    let sent_today = 0u64
+    let latest: i64 = 0
+    for r in store_history()? {
+        if r.status == "queued" {
+            queued += 1u64
+        } else if r.status != "rejected" {
+            if r.sent_ms >= day_start {
+                sent_today += 1u64
+            }
+            latest = std.num.max(latest, r.sent_ms)
+        }
+    }
+    let last_sent_at: Option<str> = .None
+    if latest > 0 {
+        last_sent_at = .Some(format_ms(latest))
+    }
+    Counts { queued: queued, sent_today: sent_today, last_sent_at: last_sent_at }
+}
+
+pub fn store_purge(now: i64) needs { sql.Db } fails { sql.Error } {
+    if sql.exec("DELETE FROM events WHERE created_ms <= ?", [.Int(now - 604800000)])? > 0 {
+        sql.exec_script("VACUUM")?
+    }
+}
+
+pub fn store_retain(registry: Registry) needs { sql.Db } fails { sql.Error } {
+    let removed = false
+    for row in store_history()? {
+        let keep = false
+        for e in registry.entries {
+            if e.tool == row.tool && e.account == row.account && row.occurred_ms >= e.registered_at {
+                keep = true
+            }
+        }
+        if !keep {
+            let _ = sql.exec("DELETE FROM events WHERE id = ?", [.Text(row.id.clone())])?
+            removed = true
+        }
+    }
+    if removed {
+        sql.exec_script("VACUUM")?
+    }
+}

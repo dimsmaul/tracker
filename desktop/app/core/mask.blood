@@ -1,0 +1,204 @@
+namespace tracker.core
+
+pub fn mask(text: str) -> str {
+    mask_urls(mask_secrets(mask_key_blocks(text)))
+}
+
+pub fn mask_opt(text: Option<str>) -> Option<str> {
+    let t = text?
+    .Some(mask(t))
+}
+
+fn mask_key_blocks(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let a = text.find_from("-----BEGIN ", i) ?? n
+        out.push_str(text[i..a])
+        if a == n {
+            break
+        }
+        let h = text.find_from("-----", a + 11u64) ?? n
+        if !text[a..h].contains("PRIVATE KEY") {
+            out.push_str(text[a..a + 11u64])
+            i = a + 11u64
+        } else {
+            let e = text.find_from("-----END ", h) ?? n
+            let f = n
+            if e < n {
+                f = text.find_from("-----", e + 9u64) ?? n
+            }
+            out.push_str("[masked]")
+            i = if f == n { n } else { f + 5u64 }
+        }
+    }
+    out.to_str() ?? "[masked]"
+}
+
+fn is_word(c: u8) -> bool {
+    (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8) || c == 95u8 || c == 45u8 || c == 46u8
+}
+
+fn is_space(c: u8) -> bool {
+    c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8
+}
+
+fn is_quote(c: u8) -> bool {
+    c == 34u8 || c == 39u8
+}
+
+fn is_stop(c: u8) -> bool {
+    is_space(c) || is_quote(c) || c == 92u8 || c == 44u8 || c == 59u8 || c == 38u8 || c == 125u8 || c == 41u8
+}
+
+fn is_token(word: str) -> bool {
+    let n = word.len()
+    for p in ["sk-", "sk_", "rk_live_", "pk_live_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-", "AIza", "ya29.", "npm_", "hf_", "SG."] {
+        if word.starts_with(p) && n >= p.len() + 8u64 {
+            return true
+        }
+    }
+    if (word.starts_with("AKIA") || word.starts_with("ASIA")) && n >= 20u64 {
+        return true
+    }
+    word.starts_with("eyJ") && word.contains(".") && n > 20u64
+}
+
+fn is_secret_name(word: str) -> bool {
+    let w = std.text.ascii_lower_str(word)
+    if w.contains("password") || w.contains("secret") {
+        return true
+    }
+    for s in ["passwd", "pwd", "token", "api_key", "apikey", "api-key", "private_key", "access_key", "authorization"] {
+        if w.ends_with(s) {
+            return true
+        }
+    }
+    false
+}
+
+struct Span {
+    first: u64
+    last: u64
+}
+
+fn starts_at(text: str, at: u64, word: str) -> bool {
+    at + word.len() <= text.len() && (text.find_from(word, at) ?? text.len()) == at
+}
+
+fn value_after(text: str, at: u64) -> Option<Span> {
+    let n = text.len()
+    let i = at
+    while i < n && (is_space(text.byte(i)) || is_quote(text.byte(i)) || text.byte(i) == 92u8 || text.byte(i) == 93u8) {
+        i += 1u64
+    }
+    if i >= n || (text.byte(i) != 61u8 && text.byte(i) != 58u8) {
+        return .None
+    }
+    i += 1u64
+    let quote = 0u8
+    while i < n && (is_space(text.byte(i)) || is_quote(text.byte(i)) || text.byte(i) == 92u8 || text.byte(i) == 61u8 || text.byte(i) == 62u8) {
+        if is_quote(text.byte(i)) {
+            quote = text.byte(i)
+        }
+        i += 1u64
+    }
+    for scheme in ["Bearer ", "Basic ", "Token "] {
+        if starts_at(text, i, scheme) {
+            i += scheme.len()
+        }
+    }
+    let j = i
+    while j < n && !ends_value(text.byte(j), quote) {
+        j += 1u64
+    }
+    if j == i { .None } else { .Some(Span { first: i, last: j }) }
+}
+
+fn ends_value(c: u8, quote: u8) -> bool {
+    if quote == 0u8 {
+        is_stop(c)
+    } else {
+        c == quote || c == 92u8 || c == 10u8
+    }
+}
+
+fn bearer_value(text: str, at: u64) -> Option<Span> {
+    let n = text.len()
+    if at >= n || text.byte(at) != 32u8 {
+        return .None
+    }
+    let i = at + 1u64
+    let j = i
+    while j < n && !is_stop(text.byte(j)) {
+        j += 1u64
+    }
+    if j - i < 8u64 { .None } else { .Some(Span { first: i, last: j }) }
+}
+
+fn mask_secrets(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        if !is_word(text.byte(i)) {
+            out.push_byte(text.byte(i))
+            i += 1u64
+        } else {
+            let j = i
+            while j < n && is_word(text.byte(j)) {
+                j += 1u64
+            }
+            let word: str = text[i..j].clone()
+            i = j
+            if is_token(word) {
+                out.push_str("[masked]")
+            } else {
+                out.push_str(word)
+                let found: Option<Span> = .None
+                if std.text.ascii_lower_str(word) == "bearer" {
+                    found = bearer_value(text, j)
+                } else if is_secret_name(word) {
+                    found = value_after(text, j)
+                }
+                if found is .Some(span) {
+                    out.push_str(text[j..span.first])
+                    out.push_str("[masked]")
+                    i = span.last
+                }
+            }
+        }
+    }
+    out.to_str() ?? "[masked]"
+}
+
+fn mask_urls(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let n = text.len()
+    let i = 0u64
+    while i < n {
+        let a = text.find_from("://", i) ?? n
+        if a == n {
+            out.push_str(text[i..n])
+            break
+        }
+        let first = a + 3u64
+        out.push_str(text[i..first])
+        let j = first
+        let mark = first
+        while j < n && !is_space(text.byte(j)) && !is_quote(text.byte(j)) && text.byte(j) != 47u8 {
+            if text.byte(j) == 64u8 {
+                mark = j
+            }
+            j += 1u64
+        }
+        if mark > first {
+            out.push_str("[masked]")
+            i = mark
+        } else {
+            i = first
+        }
+    }
+    out.to_str() ?? "[masked]"
+}

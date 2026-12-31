@@ -1,0 +1,66 @@
+namespace tracker.core
+
+pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>) -> Option<Record> {
+    let name = text_of(attrs, "event.name")?
+    let session = text_of(attrs, "session.id")?
+    let stamp = text_of(attrs, "event.timestamp")?
+    let at = parse_ms(stamp)?
+    let account = account_of(attrs)
+    if name == "user_prompt" {
+        return .Some(.Ask(Prompt {
+            tool: .ClaudeCode,
+            profile: profile.clone(),
+            session_id: session,
+            at: at,
+            account: account,
+            prompt_id: text_of(attrs, "prompt.id"),
+        }))
+    }
+    if name == "tool_result" {
+        let call_id = text_of(attrs, "tool_use_id")?
+        return .Some(.Used(ToolResult {
+            tool: .ClaudeCode,
+            profile: profile.clone(),
+            session_id: session,
+            call_id: call_id,
+            account: account,
+            success: success_of(attrs),
+            duration_ms: number_of(attrs, "duration_ms"),
+        }))
+    }
+    if name != "api_request" && name != "api_error" {
+        return .None
+    }
+    let failed = name == "api_error"
+    let model = text_of(attrs, "model")?
+    .Some(.Req(Request {
+        tool: .ClaudeCode,
+        profile: profile.clone(),
+        session_id: session,
+        at: at,
+        occurred_at: stamp,
+        model: model,
+        account: account,
+        request_id: text_of(attrs, "request_id"),
+        prompt_id: text_of(attrs, "prompt.id"),
+        tool_version: version.clone(),
+        provider: "anthropic",
+        tokens_input: number_of(attrs, "input_tokens"),
+        tokens_output: number_of(attrs, "output_tokens"),
+        tokens_cache_read: number_of(attrs, "cache_read_tokens"),
+        tokens_cache_write: number_of(attrs, "cache_creation_tokens"),
+        cost_usd: decimal_of(attrs, "cost_usd"),
+        duration_ms: number_of(attrs, "duration_ms"),
+        failed: failed,
+        error: if failed { text_of(attrs, "error") } else { .None },
+        attempt: number_of(attrs, "attempt"),
+        reasoning_effort: text_of(attrs, "effort"),
+        service_tier: text_of(attrs, "speed"),
+        query_source: text_of(attrs, "query_source"),
+    }))
+}
+
+pub fn success_of(attrs: Map<str, str>) -> Option<bool> {
+    let v = text_of(attrs, "success")?
+    .Some(v == "true")
+}

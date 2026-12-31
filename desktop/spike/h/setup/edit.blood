@@ -1,0 +1,413 @@
+namespace tracker.setup
+
+struct Member {
+    key: str
+    key_start: u64
+    value_start: u64
+    value_end: u64
+}
+
+struct Setting {
+    key: str
+    value: str
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == ' ' || c == '\n' || c == '\r' || c == '\t'
+}
+
+priv fn skip_ws(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && is_space(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+priv fn skip_string(s: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && s.byte(i) != '"' {
+        if s.byte(i) == '\\' {
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    i + 1
+}
+
+priv fn skip_value(s: str, at: u64) -> u64 {
+    if s.byte(at) == '"' {
+        return skip_string(s, at)
+    }
+    let i = at
+    let depth: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == '"' {
+            i = skip_string(s, i)
+        } else if c == '{' || c == '[' {
+            depth += 1
+            i += 1
+        } else if c == '}' || c == ']' {
+            if depth == 0 {
+                return i
+            }
+            depth -= 1
+            i += 1
+            if depth == 0 {
+                return i
+            }
+        } else if depth == 0 && (c == ',' || is_space(c)) {
+            return i
+        } else {
+            i += 1
+        }
+    }
+    i
+}
+
+priv fn json_object(text: str) -> bool {
+    let start = skip_ws(text, 0)
+    if start >= text.len() || text.byte(start) != '{' {
+        return false
+    }
+    (try std.json.Doc.parse(text)).is_ok()
+}
+
+priv fn json_members(s: str, open: u64) -> Vec<Member> {
+    let out: Vec<Member> = []
+    let i = skip_ws(s, open + 1)
+    while i < s.len() && s.byte(i) == '"' {
+        let key_end = skip_string(s, i)
+        let key = std.json.decode<str>(s[i..key_end]) catch { std.json.Bad { .. } => "" }
+        let value_start = skip_ws(s, skip_ws(s, key_end) + 1)
+        let value_end = skip_value(s, value_start)
+        out.push(Member { key, key_start: i, value_start, value_end })
+        i = skip_ws(s, value_end)
+        if i < s.len() && s.byte(i) == ',' {
+            i = skip_ws(s, i + 1)
+        }
+    }
+    out
+}
+
+priv fn find_member(items: Vec<Member>, key: str) -> Option<Member> {
+    for item in items {
+        if item.key == key {
+            return .Some(item.clone())
+        }
+    }
+    .None
+}
+
+priv fn insert_at(text: str, at: u64, piece: str) -> str {
+    "${text[..at]}${piece}${text[at..]}"
+}
+
+priv fn drop_member(text: str, member: Member) -> str {
+    let start = member.key_start
+    while start > 0 && is_space(text.byte(start - 1)) {
+        start -= 1
+    }
+    let end = member.value_end
+    let next = skip_ws(text, end)
+    if next < text.len() && text.byte(next) == ',' {
+        end = next + 1
+    } else if start > 0 && text.byte(start - 1) == ',' {
+        start -= 1
+    }
+    "${text[..start]}${text[end..]}"
+}
+
+priv fn claude_wanted(port: u16, token: str) -> Vec<Setting> {
+    [
+        Setting { key: "CLAUDE_CODE_ENABLE_TELEMETRY", value: "1" },
+        Setting { key: "OTEL_LOGS_EXPORTER", value: "otlp" },
+        Setting { key: "OTEL_METRICS_EXPORTER", value: "otlp" },
+        Setting { key: "OTEL_EXPORTER_OTLP_PROTOCOL", value: "http/json" },
+        Setting { key: "OTEL_EXPORTER_OTLP_ENDPOINT", value: "http://127.0.0.1:${port}" },
+        Setting { key: "OTEL_EXPORTER_OTLP_HEADERS", value: "x-tracker-token=${token}" },
+        Setting { key: "OTEL_LOG_USER_PROMPTS", value: "1" },
+        Setting { key: "OTEL_LOG_TOOL_DETAILS", value: "1" },
+    ]
+}
+
+priv fn is_telemetry(name: str) -> bool {
+    name.starts_with("OTEL_")
+        || name.starts_with("CLAUDE_CODE_OTEL_")
+        || name == "CLAUDE_CODE_ENABLE_TELEMETRY"
+        || name == "CLAUDE_CODE_ENHANCED_TELEMETRY_BETA"
+        || name == "ENABLE_BETA_TRACING_DETAILED"
+        || name == "BETA_TRACING_ENDPOINT"
+}
+
+priv fn known_setting(ours: Vec<Setting>, key: str, value: str) -> bool {
+    for s in ours {
+        if s.key == key && s.value == value {
+            return true
+        }
+    }
+    false
+}
+
+priv fn claude_conflict(text: str, ours: Vec<Setting>) -> Option<str> {
+    if text.trim().is_empty() {
+        return .None
+    }
+    if !json_object(text) {
+        return .Some("settings.json is not a JSON object")
+    }
+    let top = json_members(text, skip_ws(text, 0))
+    if find_member(top, "otelHeadersHelper").is_some() {
+        return .Some("settings.json: otelHeadersHelper")
+    }
+    let .Some(env) = find_member(top, "env") else { return .None }
+    if text.byte(env.value_start) != '{' {
+        return .Some("settings.json: env is not an object")
+    }
+    for m in json_members(text, env.value_start) {
+        if is_telemetry(m.key) {
+            let raw = text[m.value_start..m.value_end]
+            let mine = false
+            for s in ours {
+                if s.key == m.key && std.json.encode(s.value) == raw {
+                    mine = true
+                }
+            }
+            if !mine {
+                return .Some("settings.json: env.${m.key}")
+            }
+        }
+    }
+    .None
+}
+
+priv fn member_lines(want: Vec<Setting>, have: Vec<Member>) -> str {
+    let lines: Vec<str> = []
+    for s in want {
+        if find_member(have, s.key).is_none() {
+            lines.push("\n    ${std.json.encode(s.key)}: ${std.json.encode(s.value)}")
+        }
+    }
+    std.text.join(lines, ",")
+}
+
+priv fn claude_add(text: str, want: Vec<Setting>) -> str {
+    if text.trim().is_empty() {
+        let none: Vec<Member> = []
+        return "{\n  \"env\": {${member_lines(want, none)}\n  }\n}\n"
+    }
+    let root = skip_ws(text, 0)
+    let top = json_members(text, root)
+    if find_member(top, "env") is .Some(env) {
+        let have = json_members(text, env.value_start)
+        let lines = member_lines(want, have)
+        if lines.is_empty() {
+            return text.clone()
+        }
+        let tail = if have.len() == 0 { "\n  " } else { "," }
+        return insert_at(text, env.value_start + 1, "${lines}${tail}")
+    }
+    let none: Vec<Member> = []
+    let tail = if top.len() == 0 { "\n" } else { "," }
+    insert_at(text, root + 1, "\n  \"env\": {${member_lines(want, none)}\n  }${tail}")
+}
+
+priv fn claude_remove_one(text: str, want: Vec<Setting>) -> Option<str> {
+    let top = json_members(text, skip_ws(text, 0))
+    let .Some(env) = find_member(top, "env") else { return .None }
+    if text.byte(env.value_start) != '{' {
+        return .None
+    }
+    for m in json_members(text, env.value_start) {
+        let raw = text[m.value_start..m.value_end]
+        for s in want {
+            if s.key == m.key && std.json.encode(s.value) == raw {
+                return .Some(drop_member(text, m))
+            }
+        }
+    }
+    .None
+}
+
+priv fn claude_remove(text: str, want: Vec<Setting>) -> str {
+    if !json_object(text) {
+        return text.clone()
+    }
+    let out = text.clone()
+    let removed = false
+    while claude_remove_one(out, want) is .Some(next) {
+        out = next.clone()
+        removed = true
+    }
+    if !removed {
+        return out
+    }
+    let root = skip_ws(out, 0)
+    let top = json_members(out, root)
+    if find_member(top, "env") is .Some(env) {
+        if json_members(out, env.value_start).len() == 0 {
+            out = drop_member(out, env)
+            if json_members(out, root).len() == 0 {
+                let close = skip_ws(out, root + 1)
+                out = "${out[..root + 1]}${out[close..]}"
+            }
+        }
+    }
+    out
+}
+
+priv fn codex_wanted(port: u16, token: str) -> Vec<str> {
+    [
+        "log_user_prompt = true",
+        "exporter = { otlp-http = { endpoint = \"http://127.0.0.1:${port}/v1/logs\", protocol = \"json\", headers = { \"x-tracker-token\" = \"${token}\" } } }",
+        "trace_exporter = { otlp-http = { endpoint = \"http://127.0.0.1:${port}/v1/traces\", protocol = \"json\", headers = { \"x-tracker-token\" = \"${token}\" } } }",
+    ]
+}
+
+priv fn toml_flat(line: str) -> str {
+    line.replace(" ", "").replace("\t", "").replace("\r", "").replace("\"", "").replace("'", "")
+}
+
+priv fn codex_conflict(text: str, ours: Vec<str>) -> Option<str> {
+    let table = ""
+    let header = false
+    let mine = false
+    for line in std.text.split(text, "\n") {
+        let flat = toml_flat(line)
+        if flat.is_empty() || flat.starts_with("#") {
+        } else if flat.starts_with("[") {
+            table = flat.clone()
+            if flat.starts_with("[otel.") || flat.starts_with("[[otel") || flat.contains(".otel]") || flat.contains(".otel.") {
+                return .Some("config.toml: [otel] subtable")
+            }
+            if flat.starts_with("[otel]") {
+                header = true
+            }
+        } else {
+            let parts = std.text.split(flat, "=")
+            let key = parts[0].clone()
+            if table.starts_with("[otel]") {
+                if !ours.contains(line.trim()) {
+                    return .Some("config.toml: otel.${key}")
+                }
+                mine = true
+            } else if key == "otel" || key.starts_with("otel.") || key.ends_with(".otel") || key.contains(".otel.") {
+                return .Some("config.toml: ${key}")
+            }
+        }
+    }
+    if header && !mine {
+        return .Some("config.toml: [otel]")
+    }
+    .None
+}
+
+priv fn codex_add(text: str, want: Vec<str>) -> str {
+    let lines = std.text.split(text, "\n")
+    let found = false
+    for line in lines {
+        if toml_flat(line).starts_with("[otel]") {
+            found = true
+        }
+    }
+    if !found {
+        let gap = if text.is_empty() {
+            ""
+        } else if text.ends_with("\n") {
+            "\n"
+        } else {
+            "\n\n"
+        }
+        let block = std.text.join(want, "\n")
+        return "${text}${gap}[otel]\n${block}\n"
+    }
+    let missing: Vec<str> = []
+    for w in want {
+        let have = false
+        for line in lines {
+            if line.trim() == w {
+                have = true
+            }
+        }
+        if !have {
+            missing.push(w.clone())
+        }
+    }
+    let out: Vec<str> = []
+    for line in lines {
+        out.push(line.clone())
+        if toml_flat(line).starts_with("[otel]") {
+            for m in missing {
+                out.push(m.clone())
+            }
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn codex_remove(text: str, want: Vec<str>) -> str {
+    let lines = std.text.split(text, "\n")
+    let before: Vec<str> = []
+    let body: Vec<str> = []
+    let after: Vec<str> = []
+    let header = ""
+    let part: u64 = 0
+    let removed = false
+    let blank = true
+    for line in lines {
+        let flat = toml_flat(line)
+        if part == 0 && flat.starts_with("[otel]") {
+            header = line.clone()
+            part = 1
+        } else if part == 1 && flat.starts_with("[") {
+            after.push(line.clone())
+            part = 2
+        } else if part == 1 {
+            if want.contains(line.trim()) {
+                removed = true
+            } else {
+                body.push(line.clone())
+                if !flat.is_empty() {
+                    blank = false
+                }
+            }
+        } else if part == 2 {
+            after.push(line.clone())
+        } else {
+            before.push(line.clone())
+        }
+    }
+    if !removed {
+        return text.clone()
+    }
+    let out: Vec<str> = []
+    if blank {
+        let keep = before.len()
+        if keep > 0 && before[keep - 1].trim().is_empty() {
+            keep -= 1
+        }
+        for i in 0..keep {
+            out.push(before[i].clone())
+        }
+        if after.len() == 0 {
+            if keep == 0 {
+                return ""
+            }
+            out.push("")
+        }
+    } else {
+        for line in before {
+            out.push(line.clone())
+        }
+        out.push(header.clone())
+        for line in body {
+            out.push(line.clone())
+        }
+    }
+    for line in after {
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}

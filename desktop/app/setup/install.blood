@@ -1,0 +1,483 @@
+namespace tracker.setup
+
+const AGENT_LABEL: str = "ai-usage-tracker"
+
+pub struct InstallResult {
+    pub tool: str
+    pub dir: str
+    pub ok: bool
+    pub message: str
+}
+
+pub service Launchd {
+    fn binary() -> str;
+    fn start(plist: str) -> bool;
+    fn stop() -> bool;
+}
+
+priv fn run_tool(program: str, args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let ran = try std.sys.Process.run_status(cmd)
+    match ran {
+        .Ok(out) => {
+            if out.status is .Code(code) {
+                if code == 0 {
+                    return .Some(out.stdout.clone())
+                }
+            }
+            .None
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn gui_domain() -> Option<str> needs { std.sys.Process } {
+    let .Some(uid) = run_tool("/usr/bin/id", ["-u"]) else { return .None }
+    .Some("gui/${uid.trim()}")
+}
+
+pub layer Launchd.Live: Launchd needs { std.sys.Process, std.sys.Clock } {
+    fn binary() -> str {
+        let found = try std.sys.Process.self_path()
+        match found {
+            .Ok(path) => {
+                let folder = std.path.parent(path) ?? "."
+                "${folder}/tracker-background"
+            }
+            .Err(_) => ""
+        }
+    }
+
+    fn start(plist: str) -> bool {
+        let .Some(domain) = gui_domain() else { return false }
+        let _ = run_tool("/bin/launchctl", ["bootout", "${domain}/${AGENT_LABEL}"])
+        for _ in 0..5 {
+            if run_tool("/bin/launchctl", ["bootstrap", domain.clone(), plist.clone()]).is_some() {
+                return true
+            }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+        false
+    }
+
+    fn stop() -> bool {
+        let .Some(domain) = gui_domain() else { return false }
+        let target = "${domain}/${AGENT_LABEL}"
+        let _ = run_tool("/bin/launchctl", ["bootout", target.clone()])
+        for _ in 0..5 {
+            if run_tool("/bin/launchctl", ["print", target.clone()]).is_none() {
+                return true
+            }
+            std.sys.Clock.sleep(std.time.millis(500))
+        }
+        false
+    }
+}
+
+struct Snapshot {
+    path: str
+    before: Option<Vec<u8>>
+    mode: u32
+}
+
+struct Change {
+    tool: str
+    file: Snapshot
+    before_text: str
+    after_text: str
+}
+
+priv fn snapshot(path: str) -> Option<Snapshot> needs { std.sys.Fs } {
+    if !present(path) {
+        return .Some(Snapshot { path: path.clone(), before: .None, mode: 384 })
+    }
+    let .Some(bytes) = read_bytes(path) else { return .None }
+    .Some(Snapshot { path: path.clone(), before: .Some(bytes.clone()), mode: mode_of(path) })
+}
+
+priv fn restore(s: Snapshot) -> bool needs { std.sys.Fs, std.sys.Random } {
+    if s.before is .Some(bytes) {
+        return put(s.path, bytes, s.mode)
+    }
+    remove_quiet(s.path)
+    !present(s.path)
+}
+
+priv fn config_path(tool: str, dir: str) -> str needs { std.sys.Fs } {
+    let name = if tool == "claude_code" { "settings.json" } else { "config.toml" }
+    let path = "${dir}/${name}"
+    if !present(path) {
+        return path
+    }
+    std.sys.Fs.resolve(path) ?? path.clone()
+}
+
+priv fn plist_path() -> str needs { std.sys.Env } {
+    "${home()}/Library/LaunchAgents/${AGENT_LABEL}.plist"
+}
+
+priv fn xml(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+priv fn plist_text(program: str) -> str {
+    let head = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
+    let label = "  <key>Label</key>\n  <string>${AGENT_LABEL}</string>\n"
+    let args = "  <key>ProgramArguments</key>\n  <array>\n    <string>${xml(program)}</string>\n  </array>\n"
+    let flags = "  <key>RunAtLoad</key>\n  <true/>\n  <key>KeepAlive</key>\n  <true/>\n</dict>\n</plist>\n"
+    "${head}${label}${args}${flags}"
+}
+
+priv fn url_allowed(url: str) -> bool {
+    if url.contains(" ") || url.contains("\n") || url.contains("\r") || url.contains("\t") {
+        return false
+    }
+    if url.starts_with("https://") {
+        let rest = url[8..]
+        return !rest.is_empty() && !rest.starts_with("/")
+    }
+    if !url.starts_with("http://") {
+        return false
+    }
+    let parts = std.text.split(url[7..].clone(), "/")
+    let authority = parts[0].clone()
+    if authority.contains("@") {
+        return false
+    }
+    let pieces = std.text.split(authority, ":")
+    pieces[0] == "127.0.0.1" || pieces[0] == "localhost"
+}
+
+priv fn saved_settings() -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
+    let found = load_settings() catch {
+        std.sys.IoError { .. } => return .None
+        std.Malformed { .. } => return .None
+    }
+    .Some(found.clone())
+}
+
+priv fn saved_token(old: Option<Settings>, tool: str, dir: str) -> Option<str> {
+    if old is .Some(s) {
+        for p in s.profiles {
+            if p.tool == tool && p.dir == dir {
+                return .Some(p.token.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn saved_claude_env(old: Option<Settings>) -> Vec<Setting> {
+    let out: Vec<Setting> = []
+    if old is .Some(s) {
+        for p in s.profiles {
+            if p.tool == "claude_code" {
+                for w in claude_wanted(s.port, p.token) {
+                    out.push(w.clone())
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn conflict_in(old: Option<Settings>, tool: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let env_ours = saved_claude_env(old)
+    for pair in std.sys.Env.vars() {
+        if is_telemetry(pair.0) && !known_setting(env_ours, pair.0, pair.1) {
+            return .Some("environment variable ${pair.0}")
+        }
+    }
+    let .Some(text) = read_config(config_path(tool, dir)) else { return .Some("config file is unreadable") }
+    let port: u16 = if old is .Some(s) { s.port } else { 0 }
+    let token = saved_token(old, tool, dir)
+    if tool == "claude_code" {
+        let ours: Vec<Setting> = []
+        if token is .Some(t) {
+            return claude_conflict(text, claude_wanted(port, t))
+        }
+        return claude_conflict(text, ours)
+    }
+    let none: Vec<str> = []
+    if token is .Some(t) {
+        return codex_conflict(text, codex_wanted(port, t))
+    }
+    codex_conflict(text, none)
+}
+
+pub fn find_conflict(tool: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if !supported_tool(tool) {
+        return .None
+    }
+    conflict_in(saved_settings(), tool, dir)
+}
+
+priv fn with_ours(tool: str, text: str, port: u16, token: str) -> str {
+    if tool == "claude_code" {
+        claude_add(text, claude_wanted(port, token))
+    } else {
+        codex_add(text, codex_wanted(port, token))
+    }
+}
+
+priv fn without_ours(tool: str, text: str, port: u16, token: str) -> str {
+    if tool == "claude_code" {
+        claude_remove(text, claude_wanted(port, token))
+    } else {
+        codex_remove(text, codex_wanted(port, token))
+    }
+}
+
+priv fn back_up(tool: str, file: Snapshot) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    let .Some(bytes) = file.before else { return true }
+    let folder = "${settings_dir()}/backup"
+    if !private_dir(folder) {
+        return false
+    }
+    let tag = try random_hex(8)
+    match tag {
+        .Ok(t) => put("${folder}/${tool}-${t}", bytes, 384)
+        .Err(_) => false
+    }
+}
+
+priv fn write_change(change: Change) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    if change.after_text == change.before_text {
+        return true
+    }
+    if !back_up(change.tool, change.file) {
+        return false
+    }
+    put(change.file.path, std.bytes.of_str(change.after_text), change.file.mode)
+}
+
+priv fn plan_change(tool: str, dir: str, port: u16, token: str, add: bool) -> Option<Change> needs { std.sys.Fs } {
+    let path = config_path(tool, dir)
+    let .Some(file) = snapshot(path) else { return .None }
+    let .Some(text) = read_config(path) else { return .None }
+    let after = if add { with_ours(tool, text, port, token) } else { without_ours(tool, text, port, token) }
+    .Some(Change { tool: tool.clone(), file: file.clone(), before_text: text.clone(), after_text: after })
+}
+
+priv fn requested(profiles: Vec<ToolLogin>, tool: str, dir: str) -> bool {
+    for p in profiles {
+        if p.tool == tool && p.dir == dir {
+            return true
+        }
+    }
+    false
+}
+
+priv fn refuse_all(profiles: Vec<ToolLogin>, message: str) -> Vec<InstallResult> {
+    let out: Vec<InstallResult> = []
+    for p in profiles {
+        out.push(InstallResult { tool: p.tool.clone(), dir: p.dir.clone(), ok: false, message: message.clone() })
+    }
+    out
+}
+
+priv fn new_port() -> u16 needs { std.sys.Random } fails { std.os.Errno } {
+    let b = std.sys.Random.bytes(2)?
+    let n = b[0].to_u64() * 256 + b[1].to_u64()
+    (20000 + n % 40000).to_u16()
+}
+
+priv fn apply(settings: Settings, key: str, changes: Vec<Change>, program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random, ui.desktop.CredentialHost } {
+    let folder = settings_dir()
+    if !make_parents("${home()}/Library/Application Support") || !private_dir(folder) {
+        return .Some("cannot create the settings folder with mode 0700")
+    }
+    if !private_dir("${folder}/bin") || !make_parents("${home()}/Library/LaunchAgents") {
+        return .Some("cannot create folders")
+    }
+    try {
+        save_key(key)?
+    } catch {
+        _ => return .Some("cannot store the key in Keychain")
+    }
+    try {
+        save_settings(settings)?
+    } catch {
+        std.sys.IoError { .. } => return .Some("cannot write settings.json")
+        std.os.Errno { .. } => return .Some("cannot write settings.json")
+    }
+    let .Some(binary) = read_bytes(program) else { return .Some("tracker-background is missing") }
+    if !put("${folder}/bin/tracker-background", binary, 448) {
+        return .Some("cannot copy tracker-background")
+    }
+    for change in changes {
+        if change.after_text != change.before_text {
+            if change.before_text.is_empty() && !make_parents(std.path.parent(change.file.path) ?? "/") {
+                return .Some("cannot create the tool config folder")
+            }
+            if !write_change(change) {
+                return .Some("cannot update ${change.file.path}")
+            }
+        }
+    }
+    let agent = plist_text("${folder}/bin/tracker-background")
+    if !put(plist_path(), std.bytes.of_str(agent), 420) {
+        return .Some("cannot write the LaunchAgent")
+    }
+    .None
+}
+
+pub fn install(cloud_url: str, key: str, profiles: Vec<ToolLogin>) -> Vec<InstallResult> needs { std.sys.Env, std.sys.Fs, std.sys.Random, ui.desktop.CredentialHost, Launchd } {
+    if !url_allowed(cloud_url) {
+        return refuse_all(profiles, "cloud_url must use https")
+    }
+    if present(settings_path()) && saved_settings().is_none() {
+        return refuse_all(profiles, "existing settings.json is unreadable")
+    }
+    let old = saved_settings()
+    let port: u16 = 0
+    let desktop_token = ""
+    if old is .Some(s) {
+        port = s.port
+        desktop_token = s.desktop_token.clone()
+    } else {
+        let made_port = try new_port()
+        let made_token = try random_hex(32)
+        let .Ok(p) = made_port else { return refuse_all(profiles, "no secure random source") }
+        let .Ok(t) = made_token else { return refuse_all(profiles, "no secure random source") }
+        port = p
+        desktop_token = t.clone()
+    }
+    let results: Vec<InstallResult> = []
+    let entries: Vec<Profile> = []
+    let changes: Vec<Change> = []
+    let accepted: u64 = 0
+    for p in profiles {
+        let refusal = ""
+        if !supported_tool(p.tool) {
+            refusal = "unsupported tool"
+        } else if conflict_in(old, p.tool, p.dir) is .Some(name) {
+            refusal = "existing telemetry setting: ${name}"
+        }
+        let token = saved_token(old, p.tool, p.dir)
+        if refusal.is_empty() {
+            let made = if token is .Some(t) {
+                t.clone()
+            } else {
+                let fresh = try random_hex(32)
+                let .Ok(f) = fresh else { return refuse_all(profiles, "no secure random source") }
+                f.clone()
+            }
+            if plan_change(p.tool, p.dir, port, made, true) is .Some(change) {
+                changes.push(change.clone())
+                entries.push(Profile { tool: p.tool.clone(), dir: p.dir.clone(), token: made.clone() })
+                accepted += 1
+            } else {
+                refusal = "config file is unreadable"
+            }
+        } else if token is .Some(t) {
+            entries.push(Profile { tool: p.tool.clone(), dir: p.dir.clone(), token: t.clone() })
+        }
+        results.push(InstallResult { tool: p.tool.clone(), dir: p.dir.clone(), ok: refusal.is_empty(), message: refusal.clone() })
+    }
+    if accepted == 0 {
+        return results
+    }
+    if old is .Some(s) {
+        for p in s.profiles {
+            if !requested(profiles, p.tool, p.dir) {
+                let .Some(change) = plan_change(p.tool, p.dir, port, p.token, false) else { return refuse_all(profiles, "cannot read the config of a removed profile") }
+                changes.push(change.clone())
+            }
+        }
+    }
+    let program = Launchd.binary()
+    let settings_file = snapshot(settings_path())
+    let binary_file = snapshot("${settings_dir()}/bin/tracker-background")
+    let agent_file = snapshot(plist_path())
+    let .Some(settings_before) = settings_file else { return refuse_all(profiles, "cannot read existing files") }
+    let .Some(binary_before) = binary_file else { return refuse_all(profiles, "cannot read existing files") }
+    let .Some(agent_before) = agent_file else { return refuse_all(profiles, "cannot read existing files") }
+    let key_before = (try ui.desktop.CredentialHost.get(KEY_SERVICE, KEY_ACCOUNT)).ok()
+    let settings = Settings { cloud_url: cloud_url.clone(), port, desktop_token: desktop_token.clone(), profiles: entries.clone() }
+    let failure = apply(settings, key, changes, program)
+    let started = false
+    if failure.is_none() {
+        started = true
+        if !Launchd.start(plist_path()) {
+            failure = .Some("cannot start the LaunchAgent")
+        }
+    }
+    let .Some(message) = failure else { return results }
+    let clean = true
+    if started {
+        clean = Launchd.stop()
+    }
+    for change in changes {
+        if change.after_text != change.before_text {
+            clean = restore(change.file) && clean
+        }
+    }
+    clean = restore(settings_before) && clean
+    clean = restore(binary_before) && clean
+    clean = restore(agent_before) && clean
+    if key_before is .Some(secret) {
+        try {
+            ui.desktop.CredentialHost.set(KEY_SERVICE, KEY_ACCOUNT, secret)?
+        } catch {
+            _ => { clean = false }
+        }
+    } else {
+        try {
+            delete_key()?
+        } catch {
+            _ => { clean = false }
+        }
+    }
+    if started && agent_before.before.is_some() {
+        clean = Launchd.start(plist_path()) && clean
+    }
+    let note = if clean { message.clone() } else { "${message}; undo was incomplete" }
+    let out: Vec<InstallResult> = []
+    for r in results {
+        let text = if r.ok { note.clone() } else { r.message.clone() }
+        out.push(InstallResult { tool: r.tool.clone(), dir: r.dir.clone(), ok: false, message: text })
+    }
+    out
+}
+
+pub fn uninstall() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random, ui.desktop.CredentialHost, Launchd } {
+    let failures: Vec<str> = []
+    if !Launchd.stop() {
+        failures.push("cannot stop the LaunchAgent")
+    }
+    let agent = plist_path()
+    remove_quiet(agent)
+    if present(agent) {
+        failures.push("cannot remove the LaunchAgent file")
+    }
+    let file = settings_path()
+    if present(file) {
+        if saved_settings() is .Some(s) {
+            for p in s.profiles {
+                if plan_change(p.tool, p.dir, s.port, p.token, false) is .Some(change) {
+                    if !write_change(change) {
+                        failures.push("cannot clean ${change.file.path}")
+                    }
+                } else {
+                    failures.push("cannot read the config in ${p.dir}")
+                }
+            }
+        } else {
+            failures.push("settings.json is unreadable, tool configs were not cleaned")
+        }
+    }
+    try {
+        delete_key()?
+    } catch {
+        _ => failures.push("cannot delete the key from Keychain")
+    }
+    remove_quiet(file)
+    if present(file) {
+        failures.push("cannot remove settings.json")
+    }
+    failures
+}

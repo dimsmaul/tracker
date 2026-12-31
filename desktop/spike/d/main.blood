@@ -1,0 +1,12 @@
+namespace d
+
+pub fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Stdio } fails { http.ClientError, crypto.Error, std.sys.IoError } {
+    provide { tls.awslc.Sys, crypto.awslc.Sys } {
+        provide { tls.awslc.Live, crypto.awslc.Live, http.tls.Live, http.DnsLookup } {
+            let body = http.get_text(http.ClientRequest.get("https://example.com/"), http.StreamConfig {})?
+            std.sys.Stdio.write_out("bytes=${body.len()} example=${body.contains("Example Domain")}\n")?
+            let tag = crypto.Crypto.hmac_sha256(std.bytes.of_str("key"), std.bytes.of_str("The quick brown fox jumps over the lazy dog"))?
+            std.sys.Stdio.write_out("hmac_first_byte=${tag[0]}\n")?
+        }
+    }
+}

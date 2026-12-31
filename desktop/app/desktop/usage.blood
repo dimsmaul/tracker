@@ -1,0 +1,170 @@
+namespace tracker.desktop
+
+@derive(std.Json)
+pub struct Usage {
+    pub requests: u64 = 0
+    pub tokens_input: Option<u64> = .None
+    pub tokens_output: Option<u64> = .None
+    pub tokens_cache_read: Option<u64> = .None
+    pub tokens_cache_write: Option<u64> = .None
+    pub cost_usd_estimate: Option<f64> = .None
+    pub requests_with_cost: u64 = 0
+}
+
+@derive(std.Json)
+pub struct DayUsage {
+    pub day: str
+    pub usage: Usage
+}
+
+@derive(std.Json)
+pub struct NamedUsage {
+    pub name: Option<str>
+    pub usage: Usage
+}
+
+@derive(std.Json)
+pub struct UsageReport {
+    pub days: Vec<DayUsage>
+    pub total: Usage
+    pub tools: Vec<NamedUsage>
+    pub models: Vec<NamedUsage>
+    pub projects: Vec<NamedUsage>
+}
+
+pub fn plus(sum: Option<u64>, value: Option<u64>) -> Option<u64> {
+    let .Some(v) = value else { return sum }
+    .Some((sum ?? 0u64) + v)
+}
+
+pub fn io_tokens(u: Usage) -> Option<u64> {
+    plus(u.tokens_input, u.tokens_output)
+}
+
+pub fn cache_tokens(u: Usage) -> Option<u64> {
+    plus(u.tokens_cache_read, u.tokens_cache_write)
+}
+
+pub fn all_tokens(u: Usage) -> Option<u64> {
+    plus(io_tokens(u), cache_tokens(u))
+}
+
+pub fn short_count(n: u64) -> str {
+    if n < 1000u64 {
+        return "$n"
+    }
+    let unit = 1000u64
+    let suffix = "K"
+    let tenths = (n * 10u64 + unit / 2u64) / unit
+    if tenths >= 10000u64 {
+        unit = 1000000u64
+        suffix = "M"
+        tenths = (n * 10u64 + unit / 2u64) / unit
+    }
+    if tenths >= 10000u64 {
+        unit = 1000000000u64
+        suffix = "B"
+        tenths = (n * 10u64 + unit / 2u64) / unit
+    }
+    let whole = tenths / 10u64
+    let rest = tenths % 10u64
+    if rest == 0u64 { "$whole$suffix" } else { "$whole.$rest$suffix" }
+}
+
+pub fn axis_step(peak: u64) -> u64 {
+    let base = 1u64
+    while true {
+        for factor in [1u64, 2u64, 5u64] {
+            if factor * base * 4u64 >= peak {
+                return factor * base
+            }
+        }
+        base = base * 10u64
+    }
+    base
+}
+
+pub fn tokens_text(v: Option<u64>) -> str {
+    match v {
+        .Some(n) => short_count(n)
+        .None => MISSING.clone()
+    }
+}
+
+pub fn money(v: Option<f64>) -> str {
+    let .Some(cost) = v else { return MISSING.clone() }
+    let cents = (cost * 100.0 + 0.5).to_u64()
+    let whole = grouped("${cents / 100u64}")
+    let rest = two(cents % 100u64)
+    "US$$ $whole.$rest"
+}
+
+pub fn requests_text(n: u64) -> str {
+    let shown = grouped("$n")
+    if n == 1u64 { "1 request" } else { "$shown requests" }
+}
+
+pub fn cost_note(u: Usage) -> str {
+    if u.requests == 0u64 {
+        return "No requests yet"
+    }
+    if u.requests_with_cost == 0u64 {
+        return "No request reports a cost"
+    }
+    if u.requests_with_cost < u.requests {
+        let some = grouped("${u.requests_with_cost}")
+        let all = grouped("${u.requests}")
+        return "Estimated, $some of $all requests report cost"
+    }
+    "Estimated"
+}
+
+pub fn share_text(part: Option<u64>, whole: Option<u64>) -> str {
+    let .Some(p) = part else { return MISSING.clone() }
+    let total = whole ?? 0u64
+    if total == 0u64 {
+        return "0%"
+    }
+    let percent = (p * 100u64 + total / 2u64) / total
+    if percent == 0u64 && p > 0u64 { "<1%" } else { "$percent%" }
+}
+
+fn merge(mut into: Usage, more: Usage) {
+    into.requests += more.requests
+    into.tokens_input = plus(into.tokens_input, more.tokens_input)
+    into.tokens_output = plus(into.tokens_output, more.tokens_output)
+    into.tokens_cache_read = plus(into.tokens_cache_read, more.tokens_cache_read)
+    into.tokens_cache_write = plus(into.tokens_cache_write, more.tokens_cache_write)
+    into.requests_with_cost += more.requests_with_cost
+    if more.cost_usd_estimate is .Some(cost) {
+        into.cost_usd_estimate = .Some((into.cost_usd_estimate ?? 0.0) + cost)
+    }
+}
+
+pub fn top_rows(rows: Vec<NamedUsage>) -> Vec<NamedUsage> {
+    let out: Vec<NamedUsage> = []
+    let other = Usage {}
+    for i in 0..rows.len() {
+        if i < 5u64 {
+            out.push(NamedUsage { name: .Some(rows[i].name.clone() ?? "Unknown"), usage: rows[i].usage.clone() })
+        } else {
+            merge(mut other, rows[i].usage)
+        }
+    }
+    if rows.len() > 5u64 {
+        out.push(NamedUsage { name: .Some("Other"), usage: other })
+    }
+    out
+}
+
+pub fn weekday_label(day: str) -> str {
+    let parsed = std.time.parse_rfc3339("${day}T00:00:00Z") catch { std.Malformed { .. } => return day.clone() }
+    let names: Vec<str> = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    let index = ((parsed.ns / 86400000000000 + 4) % 7).to_u64()
+    if day.len() < 10u64 {
+        return names[index].clone()
+    }
+    let name = names[index].clone()
+    let date = day[8u64..10u64].clone()
+    "$name $date"
+}

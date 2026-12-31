@@ -1,0 +1,73 @@
+namespace tracker.background
+
+pub const CONFIG_EVERY_MS: i64 = 300000
+pub const CONFIG_RETRY_MS: i64 = 10000
+pub const MAX_WAIT_MS: i64 = 300000
+
+pub enum CloudReply {
+    Answer { status: u16, body: str },
+    Unreachable,
+}
+
+pub fn retry_wait_ms(failures: u64) -> i64 {
+    let wait: i64 = 1000
+    let n: u64 = 1
+    loop {
+        if n >= failures || wait >= MAX_WAIT_MS { break }
+        wait = wait * 2
+        n += 1
+    }
+    if wait > MAX_WAIT_MS { MAX_WAIT_MS } else { wait }
+}
+
+pub fn is_local_http(url: str) -> bool {
+    if !url.starts_with("http://") { return false }
+    let rest = url[7..].clone()
+    let parts = rest.split("/")
+    let authority = parts[0].clone()
+    if authority.contains("@") { return false }
+    let names = authority.split(":")
+    let host = names[0].clone()
+    host == "127.0.0.1" || host == "localhost"
+}
+
+pub fn cloud_url_allowed(url: str) -> bool {
+    url.starts_with("https://") || is_local_http(url)
+}
+
+pub fn endpoint(base: str, path: str) -> str {
+    if base.ends_with("/") {
+        "${base[0..base.len() - 1]}$path"
+    } else {
+        "$base$path"
+    }
+}
+
+fn cloud_get(cloud_url: str, key: str) -> CloudReply needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    if !cloud_url_allowed(cloud_url) { return .Unreachable }
+    let url = endpoint(cloud_url, "/v1/config")
+    let req = http.ClientRequest.get(url).with_bearer(key) catch { _ => return .Unreachable }
+    cloud_call(req, is_local_http(cloud_url))
+}
+
+fn cloud_post(cloud_url: str, key: str, body: str) -> CloudReply needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    if !cloud_url_allowed(cloud_url) { return .Unreachable }
+    let url = endpoint(cloud_url, "/v1/events")
+    let req = http.ClientRequest.post(url).with_bearer(key) catch { _ => return .Unreachable }
+    cloud_call(req.with_json_body(body.clone()), is_local_http(cloud_url))
+}
+
+fn cloud_call(move req: http.ClientRequest, local: bool) -> CloudReply needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
+    provide { http.ClientFetch(http.ClientFetchConfig { allow_http: local, allow_private_ips: true }) } {
+        match try http.Client.execute(req) {
+            .Ok(res) => {
+                let body = std.text.from_utf8_slice(res.bytes()) catch { std.Malformed { .. } => return .Unreachable }
+                .Answer { status: res.status, body }
+            }
+            .Err(err) => match err.status() {
+                .Some(status) => .Answer { status, body: "" }
+                .None => .Unreachable
+            }
+        }
+    }
+}
