@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  BLOOD_VERSION: 0.0.28
+  BLOOD_TOOLCHAIN: local
+  BLOOD_CPU: generic
+  IMAGE: ghcr.io/${{ github.repository_owner }}/tracker-cloud
+
+jobs:
+  server-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: tracker_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    defaults:
+      run:
+        working-directory: cloud/server
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.93.1 --profile minimal
+      - run: cargo +1.93.1 test --locked
+        env:
+          DATABASE_URL_TEST: postgres://postgres:test@127.0.0.1:5432/tracker_test
+
+  web-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cloud/web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: cloud/web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+
+  image:
+    needs: [server-test, web-test]
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: cloud
+          push: true
+          provenance: false
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}-${{ matrix.arch }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+  image-manifest:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: >-
+          docker buildx imagetools create
+          -t "$IMAGE:$GITHUB_REF_NAME" -t "$IMAGE:latest"
+          "$IMAGE:$GITHUB_REF_NAME-amd64" "$IMAGE:$GITHUB_REF_NAME-arm64"
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION" --root "$PWD/.toolchain"
+      - run: scripts/build.sh desktop blood test
+        env:
+          BLOOD_TEST_TIMEOUT_MS: "300000"
+      - name: Package
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}" desktop/package.sh
+          ditto -c -k --keepParent "desktop/app/dist/AI Usage Tracker.app" "ai-usage-tracker-$GITHUB_REF_NAME-macos-arm64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: ai-usage-tracker-*.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$env:BLOOD_VERSION/tools/install/install.ps1" -OutFile $script
+          $root = Join-Path $env:RUNNER_TEMP 'blood'
+          & $script -Version $env:BLOOD_VERSION -InstallRoot $root -NoPathUpdate
+          Join-Path $root 'bin' | Out-File $env:GITHUB_PATH -Append
+          'C:\Program Files\LLVM\bin' | Out-File $env:GITHUB_PATH -Append
+      - name: Build
+        shell: pwsh
+        working-directory: desktop/app
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Force dist/windows | Out-Null
+          blood build tracker.background.main -o dist/windows/tracker-background.exe
+          blood build tracker.desktop.main -o dist/windows/tracker-desktop.exe
+          Compress-Archive dist/windows/*.exe "$env:GITHUB_WORKSPACE/ai-usage-tracker-$env:GITHUB_REF_NAME-windows-x86_64-experimental.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: ai-usage-tracker-*.zip
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+      - name: No Android app yet
+        if: hashFiles('android/build.sh') == ''
+        run: echo "::notice::android/build.sh does not exist, skipping the Android build"
+      - name: Build
+        if: hashFiles('android/build.sh') != ''
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION" --root "$PWD/.toolchain"
+          PATH="$PWD/.toolchain/bin:$PATH" android/build.sh
+          mv android/dist/*.apk "ai-usage-tracker-$GITHUB_REF_NAME-android-arm64.apk"
+      - uses: actions/upload-artifact@v7
+        if: hashFiles('android/build.sh') != ''
+        with:
+          name: android
+          path: ai-usage-tracker-*.apk
+          if-no-files-found: error
+
+  publish:
+    needs: [image-manifest, macos, windows, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - run: |
+          (cd files && sha256sum * > SHA256SUMS.txt)
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber

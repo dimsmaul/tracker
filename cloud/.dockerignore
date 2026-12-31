@@ -1,0 +1,5 @@
+.run
+docs
+**/node_modules
+**/dist
+**/target

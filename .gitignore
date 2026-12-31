@@ -5,6 +5,8 @@
 node_modules/
 target/
 dist/
+build/
+.blood/
 desktop/spike/h/run/
 *.db
 *.db-shm
