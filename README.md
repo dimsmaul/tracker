@@ -11,8 +11,8 @@ It is not a proxy. Requests still go straight from the laptop to the AI provider
 | Part | What it does | Built with |
 |---|---|---|
 | Cloud | Stores usage, serves the admin site | Rust, Postgres 17, React 19 with MUI 7 |
-| Background | Runs on each laptop, filters and sends usage | [Blood](https://github.com/anomalyco/blood) 0.0.28 |
-| Desktop | Installs Background and shows the employee what was sent | Blood 0.0.28 |
+| Background | Runs on each laptop, filters and sends usage | [Blood](https://github.com/anomalyco/blood) 0.0.29 |
+| Desktop | Installs Background and shows the employee what was sent | Blood 0.0.29 |
 
 ```mermaid
 flowchart LR
@@ -93,10 +93,10 @@ Tables are created on first start. Set `TRUST_PROXY=1` only behind a proxy that 
 
 The admin site needs Node 22.12 or newer. Its dev server runs on port 8081 and sends `/api` to `http://127.0.0.1:8090`, so start the Cloud server with `BIND_ADDR=127.0.0.1:8090` and `COOKIE_INSECURE=1`.
 
-Desktop builds need macOS on Apple Silicon and Blood 0.0.28 in `.toolchain/`. Use Blood's [`install.sh`](https://github.com/anomalyco/blood/blob/v0.0.28/tools/install/install.sh):
+Desktop builds need macOS on Apple Silicon and Blood 0.0.29 in `.toolchain/`. Use Blood's [`install.sh`](https://github.com/anomalyco/blood/blob/v0.0.29/tools/install/install.sh):
 
 ```sh
-sh install.sh --version 0.0.28 --root "$PWD/.toolchain"
+sh install.sh --version 0.0.29 --root "$PWD/.toolchain"
 ```
 
 More detail: [wire contract](docs/contract.md), [Cloud server](cloud/server/README.md), [admin API](cloud/docs/admin-api.md), [admin site layout and conventions](cloud/web/CLAUDE.md), [desktop interfaces](desktop/docs/client-interfaces.md).
