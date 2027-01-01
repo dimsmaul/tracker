@@ -1,0 +1,29 @@
+{
+  "dashboard": "Dashboard",
+  "openMenu": "Buka menu",
+  "usage": {
+    "root": "Pemakaian",
+    "byAccount": "Per akun",
+    "daily": "Harian per orang",
+    "sessions": "Sesi"
+  },
+  "setup": {
+    "root": "Pengaturan",
+    "accounts": "Akun AI",
+    "people": "Orang & laptop"
+  },
+  "security": {
+    "root": "Keamanan",
+    "audit": "Log audit"
+  },
+  "account": {
+    "menu": "Menu akun",
+    "role": "Administrator",
+    "theme": "Tema",
+    "logout": "Keluar",
+    "logoutConfirm": {
+      "title": "Keluar?",
+      "description": "Apakah Anda yakin ingin keluar?"
+    }
+  }
+}

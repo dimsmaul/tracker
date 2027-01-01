@@ -1,0 +1,29 @@
+{
+  "dashboard": "Dashboard",
+  "openMenu": "Open menu",
+  "usage": {
+    "root": "Usage",
+    "byAccount": "By account",
+    "daily": "Daily by person",
+    "sessions": "Sessions"
+  },
+  "setup": {
+    "root": "Setup",
+    "accounts": "AI accounts",
+    "people": "People & laptops"
+  },
+  "security": {
+    "root": "Security",
+    "audit": "Audit log"
+  },
+  "account": {
+    "menu": "Account menu",
+    "role": "Administrator",
+    "theme": "Theme",
+    "logout": "Sign out",
+    "logoutConfirm": {
+      "title": "Sign out?",
+      "description": "Are you sure you want to sign out?"
+    }
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "actions": {
+    "add": "Add",
+    "approve": "Approve",
+    "back": "Back",
+    "cancel": "Cancel",
+    "close": "Close",
+    "collapse": "Collapse",
+    "delete": "Delete",
+    "edit": "Edit",
+    "expand": "Expand",
+    "new": "New",
+    "reject": "Reject",
+    "save": "Save",
+    "submit": "Submit",
+    "view": "View"
+  },
+  "state": {
+    "loading": "Loading data...",
+    "emptyDash": "—",
+    "errorOccurred": "An error occurred."
+  },
+  "error": {
+    "title": "An Error Occurred"
+  },
+  "errors": {
+    "bad_request": "Some input is not valid. Check it and try again.",
+    "confirm_mismatch": "The account you typed does not match. Nothing was deleted.",
+    "unauthenticated": "Your session has ended. Sign in again.",
+    "wrong_login": "Wrong username or password.",
+    "bad_csrf": "This page is out of date. Reload it and try again.",
+    "not_found": "That data was not found.",
+    "conflict": "That already exists.",
+    "too_many_attempts": "Too many attempts. Try again in 15 minutes.",
+    "network": "Cannot reach the server. Check the connection and try again.",
+    "internal": "The server has a problem. Try again."
+  },
+  "pagination": {
+    "rowsPerPage": "Rows per page"
+  },
+  "table": {
+    "noData": "No data yet"
+  },
+  "searchNotFound": {
+    "keywords": "Please enter keywords",
+    "title": "Not found",
+    "noResults": "No results found for",
+    "hint": "Try checking for typos or using complete words."
+  },
+  "validation": {
+    "requiredField": "{{field}} is required."
+  },
+  "dateRange": {
+    "title": "Select Period",
+    "placeholder": "Select period",
+    "startDate": "Start Date",
+    "endDate": "End Date",
+    "presets": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "last7Days": "Last 7 Days",
+      "last30Days": "Last 30 Days",
+      "thisMonth": "This Month",
+      "lastMonth": "Last Month"
+    },
+    "actions": {
+      "apply": "Apply",
+      "reset": "Reset"
+    },
+    "errors": {
+      "endBeforeStart": "End date must be after start date."
+    }
+  }
+}

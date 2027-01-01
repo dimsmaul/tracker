@@ -1,0 +1,74 @@
+{
+  "actions": {
+    "add": "Tambah",
+    "approve": "Setujui",
+    "back": "Kembali",
+    "cancel": "Batal",
+    "close": "Tutup",
+    "collapse": "Perkecil",
+    "delete": "Hapus",
+    "edit": "Ubah",
+    "expand": "Perbesar",
+    "new": "Baru",
+    "reject": "Tolak",
+    "save": "Simpan",
+    "submit": "Submit",
+    "view": "Lihat"
+  },
+  "state": {
+    "loading": "Memuat data...",
+    "emptyDash": "—",
+    "errorOccurred": "Terjadi kesalahan."
+  },
+  "error": {
+    "title": "Terjadi Kesalahan"
+  },
+  "errors": {
+    "bad_request": "Ada isian yang tidak valid. Periksa lalu coba lagi.",
+    "confirm_mismatch": "Akun yang diketik tidak cocok. Tidak ada yang dihapus.",
+    "unauthenticated": "Sesi Anda sudah berakhir. Silakan masuk lagi.",
+    "wrong_login": "Username atau kata sandi salah.",
+    "bad_csrf": "Halaman ini sudah kedaluwarsa. Muat ulang lalu coba lagi.",
+    "not_found": "Data tersebut tidak ditemukan.",
+    "conflict": "Data itu sudah ada.",
+    "too_many_attempts": "Terlalu banyak percobaan. Coba lagi dalam 15 menit.",
+    "network": "Server tidak bisa dihubungi. Periksa koneksi lalu coba lagi.",
+    "internal": "Server sedang bermasalah. Coba lagi."
+  },
+  "pagination": {
+    "rowsPerPage": "Baris per halaman"
+  },
+  "table": {
+    "noData": "Belum ada data"
+  },
+  "searchNotFound": {
+    "keywords": "Masukkan kata kunci",
+    "title": "Tidak ditemukan",
+    "noResults": "Tidak ada hasil untuk",
+    "hint": "Periksa ejaan atau gunakan kata yang lengkap."
+  },
+  "validation": {
+    "requiredField": "{{field}} wajib diisi."
+  },
+  "dateRange": {
+    "title": "Pilih Periode",
+    "placeholder": "Pilih periode",
+    "startDate": "Tanggal Mulai",
+    "endDate": "Tanggal Akhir",
+    "presets": {
+      "today": "Hari Ini",
+      "yesterday": "Kemarin",
+      "last7Days": "7 Hari Terakhir",
+      "last30Days": "30 Hari Terakhir",
+      "thisMonth": "Bulan Ini",
+      "lastMonth": "Bulan Lalu"
+    },
+    "actions": {
+      "apply": "Terapkan",
+      "reset": "Reset"
+    },
+    "errors": {
+      "endBeforeStart": "Tanggal akhir harus setelah tanggal mulai."
+    }
+  }
+}
