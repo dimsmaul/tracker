@@ -1,6 +1,6 @@
 # AI Usage Tracker
 
-Records how a team uses its office Claude Code and Codex accounts: tokens, estimated cost, sessions and projects, per person and per account.
+Records how a team uses its registered Claude Code and Codex accounts: tokens, estimated cost, quota, sessions and projects, per person and per account.
 
 It is not a proxy. Requests still go straight from the laptop to the AI provider. The tools report usage through their own OpenTelemetry export to a small program on the same laptop, and that program sends the result to your server.
 
@@ -10,7 +10,7 @@ It is not a proxy. Requests still go straight from the laptop to the AI provider
 
 | Part | What it does | Built with |
 |---|---|---|
-| Cloud | Stores usage, serves the admin site | Rust, Postgres 17, React |
+| Cloud | Stores usage, serves the admin site | Rust, Postgres 17, React 19 with MUI 7 |
 | Background | Runs on each laptop, filters and sends usage | [Blood](https://github.com/anomalyco/blood) 0.0.28 |
 | Desktop | Installs Background and shows the employee what was sent | Blood 0.0.28 |
 
@@ -25,8 +25,10 @@ flowchart LR
 
 ## What is recorded
 
-- Only accounts an admin has registered. Usage from any other account is dropped on the laptop, and is never stored or sent.
-- For each request: model, tokens, estimated cost, duration, project name and path, branch, and masked prompt and response text.
+- Only accounts an admin has registered. Usage from any other account is dropped on the laptop, and is never stored or sent. If a session switches accounts, only the requests made with a registered account are sent.
+- For each request: model, tokens, duration, project name and path, branch, and masked prompt and response text. A value the tool does not report is shown as not available.
+- Estimated cost, for Claude Code only. Codex does not report a cost per request.
+- For each account: the latest quota reading, with the percentage used and the reset time.
 - The Cloud deletes prompt and response text after 7 days and keeps the numbers.
 - The Desktop app shows the employee every record that was sent.
 
@@ -72,7 +74,7 @@ Tables are created on first start. Set `TRUST_PROXY=1` only behind a proxy that 
 
 ## Set up a laptop
 
-1. In the admin site, register the office account under **AI accounts**.
+1. In the admin site, register the account's email under **AI accounts**.
 2. Under **People & laptops**, add the person and create a key for the laptop. The key is shown once.
 3. On the laptop, download the macOS zip from [Releases](https://github.com/dimsmaul/tracker/releases), unzip it and move the app to Applications.
 4. The app is not notarized by Apple. If macOS blocks it, allow it in System Settings, Privacy & Security.
@@ -85,9 +87,11 @@ Tables are created on first start. Set `TRUST_PROXY=1` only behind a proxy that 
 |---|---|---|
 | Cloud tests | `DATABASE_URL_TEST=postgres://... cargo test` | `cloud/server` |
 | Admin site | `npm ci`, then `npm run dev` | `cloud/web` |
-| Admin site checks | `npm run lint`, `npm test`, `npm run build` | `cloud/web` |
+| Admin site checks | `npm run lint`, `npm run fm:check`, `npm test`, `npm run build` | `cloud/web` |
 | Desktop tests | `scripts/build.sh desktop blood test` | repository root |
 | macOS app | `desktop/package.sh` | repository root |
+
+The admin site needs Node 22.12 or newer. Its dev server runs on port 8081 and sends `/api` to `http://127.0.0.1:8090`, so start the Cloud server with `BIND_ADDR=127.0.0.1:8090` and `COOKIE_INSECURE=1`.
 
 Desktop builds need macOS on Apple Silicon and Blood 0.0.28 in `.toolchain/`. Use Blood's [`install.sh`](https://github.com/anomalyco/blood/blob/v0.0.28/tools/install/install.sh):
 
@@ -95,7 +99,7 @@ Desktop builds need macOS on Apple Silicon and Blood 0.0.28 in `.toolchain/`. Us
 sh install.sh --version 0.0.28 --root "$PWD/.toolchain"
 ```
 
-More detail: [wire contract](docs/contract.md), [Cloud server](cloud/server/README.md), [admin API](cloud/docs/admin-api.md), [desktop interfaces](desktop/docs/client-interfaces.md).
+More detail: [wire contract](docs/contract.md), [Cloud server](cloud/server/README.md), [admin API](cloud/docs/admin-api.md), [admin site layout and conventions](cloud/web/CLAUDE.md), [desktop interfaces](desktop/docs/client-interfaces.md).
 
 ## Release
 
