@@ -37,10 +37,10 @@ pub fn codex_record(profile: str, attrs: Map<str, str>, trace: Option<str>) -> O
             duration_ms: number_of(attrs, "duration_ms"),
         }))
     }
-    if name != "codex.sse_event" || (text_of(attrs, "event.kind") ?? "") != "response.completed" {
+    let error = text_of(attrs, "error.message")
+    if name != "codex.sse_event" || ((text_of(attrs, "event.kind") ?? "") != "response.completed" && error.is_none()) {
         return .None
     }
-    let error = text_of(attrs, "error.message")
     let cached = number_of(attrs, "cached_token_count")
     let written = number_of(attrs, "cache_write_token_count")
     let model = text_of(attrs, "model")?

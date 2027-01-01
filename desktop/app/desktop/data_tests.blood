@@ -35,8 +35,17 @@ test "missing values are never zero" {
     assert lines.contains("Input tokens: Not available")
     assert lines.contains("Output tokens: 5")
     assert lines.contains("Cost: Not available")
-    assert lines.contains("Chat content: Not available")
+    assert lines.contains("Chat content: Not sent for this request")
     assert lines.contains(row.body)
+}
+
+test "account quota is shown without request fields" {
+    let row = row_from(sample_item(r#"{"kind":"quota","tool":"claude_code","account":"dev@kantor.example","occurred_at":"2026-12-31T07:02:00.000Z","quota":[{"window":"five_hour","used_percent":21.5,"resets_at":"2026-12-31T20:05:00.000Z"}]}"#))
+    let lines = detail_lines(row)
+    assert lines.contains("Window: five_hour")
+    assert lines.contains("Used: 21.5%")
+    assert lines.contains("Resets: 2027-01-01 03:05 WIB")
+    assert !lines.contains("Chat content: Not sent for this request")
 }
 
 test "unreadable body keeps the original text" {
@@ -56,7 +65,7 @@ test "filters" {
 }
 
 fn dated(at: str, tool: str, account: str, project: str) -> Row {
-    let item = Event { kind: .None, tool: .Some(tool.clone()), tool_version: .None, account: .Some(account.clone()), session_id: .None, occurred_at: .Some(at.clone()), request: .None, project: .Some(Project { name: .Some(project.clone()), path: .None, repo: .None, branch: .None }), content: .None, activity: .None }
+    let item = Event { kind: .None, tool: .Some(tool.clone()), tool_version: .None, account: .Some(account.clone()), session_id: .None, occurred_at: .Some(at.clone()), request: .None, project: .Some(Project { name: .Some(project.clone()), path: .None, repo: .None, branch: .None }), content: .None, activity: .None, quota: .None }
     row_from(sample_item(std.json.encode(item)))
 }
 

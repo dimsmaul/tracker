@@ -5,7 +5,7 @@ Call from other namespaces as `tracker.setup.<name>`. Inputs come from `std.sys.
 ## Data
 
 ```blood
-pub struct ToolLogin { tool: str, dir: str, supported: bool, state: str, account: Option<str> }
+pub struct ToolLogin { tool: str, dir: str, supported: bool, state: str, account: Option<str>, quota: Option<tracker.core.QuotaReading> }
 
 @derive(std.Json) pub struct Profile { tool: str, dir: str, token: str }
 @derive(std.Json) pub struct Settings { cloud_url: str, port: u16, desktop_token: str, profiles: Vec<Profile> }

@@ -215,8 +215,31 @@ fn head(mut out: Vec<Entry>, label: str) {
     out.push(Entry { kind: 1u8, label: label.clone(), value: "" })
 }
 
+fn quota_entries(mut out: Vec<Entry>, row: Row, windows: Vec<Quota>, at: Option<str>) {
+    head(mut out, "Account quota")
+    entry(mut out, "Status", status_label(row.status))
+    entry(mut out, "Time", wib(at))
+    for w in windows {
+        let used = match w.used_percent {
+            .Some(n) => "$n%"
+            .None => MISSING.clone()
+        }
+        entry(mut out, "Window", text_or_missing(w.window))
+        entry(mut out, "Used", used)
+        entry(mut out, "Resets", wib(w.resets_at))
+    }
+    head(mut out, "Original data (JSON)")
+    out.push(Entry { kind: 2u8, label: "", value: row.body.clone() })
+}
+
 pub fn detail_entries(row: Row) -> Vec<Entry> {
     let out: Vec<Entry> = []
+    if row.event is .Some(e) {
+        if e.quota is .Some(windows) {
+            quota_entries(mut out, row, windows, e.occurred_at)
+            return out
+        }
+    }
     head(mut out, "Request")
     entry(mut out, "Status", status_label(row.status))
     if row.event is .Some(e) {
@@ -263,8 +286,8 @@ pub fn detail_entries(row: Row) -> Vec<Entry> {
         head(mut out, "Chat content")
         if e.content is .Some(c) {
             entry(mut out, "Chat content", "included")
-            entry(mut out, "Prompt", text_or_missing(c.prompt))
-            entry(mut out, "Answer", text_or_missing(c.response))
+            entry(mut out, "Prompt", c.prompt.clone() ?? "No new prompt, continues the turn before it")
+            entry(mut out, "Answer", c.response.clone() ?? "No text in this answer")
             if c.tools is .Some(tools) {
                 for t in tools {
                     let name = text_or_missing(t.name)
@@ -279,7 +302,7 @@ pub fn detail_entries(row: Row) -> Vec<Entry> {
                 }
             }
         } else {
-            entry(mut out, "Chat content", MISSING)
+            entry(mut out, "Chat content", "Not sent for this request")
         }
     }
     head(mut out, "Original data (JSON)")

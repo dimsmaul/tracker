@@ -226,7 +226,7 @@ async fn deactivation_keeps_data() {
         list,
         json!({ "rows": [{
             "id": id, "tool": "claude_code", "account": ACCOUNT, "active": false,
-            "registered_at": "2026-01-01T00:00:00.000Z"
+            "registered_at": "2026-01-01T00:00:00.000Z", "quota": null, "quota_at": null
         }] })
     );
     let reply = t.post(&s, &path, json!({ "active": true })).await;
@@ -330,6 +330,7 @@ async fn chat_view_is_audited_and_returned_as_json() {
     assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     let request = reply.json()["requests"][0].clone();
     assert_eq!(request["prompt"], "halo-rahasia");
+    assert_eq!(request["prompt_id"], "prompt-1");
     assert_eq!(request["project"], "<script>");
     assert_eq!(request["tools"], Value::Null);
     assert_eq!(request["occurred_at"], "2026-12-31T07:02:00.000Z");

@@ -1,6 +1,7 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use cloud::db;
+use cloud::secret::sha256_hex;
 use serde_json::{Value, json};
 
 use crate::{ACCOUNT, event, setup, tool_event};
@@ -106,6 +107,43 @@ async fn bad_events_do_not_fail_the_others() {
     );
     assert_eq!(t.count("request").await, 1);
     assert_eq!(t.count("content").await, 1);
+}
+
+fn quota(account: &str, at: &str, used: f64) -> Value {
+    let id = sha256_hex(format!("claude_code\n{account}\nquota\n{at}").as_bytes());
+    json!({
+        "id": id, "kind": "quota", "tool": "claude_code", "tool_version": null,
+        "account": account, "session_id": "quota", "occurred_at": at,
+        "request": null, "project": null, "content": null, "activity": null,
+        "quota": [{ "window": "five_hour", "used_percent": used, "resets_at": "2026-12-31T12:00:00.000Z" }]
+    })
+}
+
+#[tokio::test]
+async fn the_newest_account_quota_is_kept() {
+    let t = setup().await;
+    let id = t.account().await;
+    let key = t.key("A").await;
+    let events = [
+        quota(ACCOUNT, "2026-12-31T07:00:00.000Z", 20.5),
+        quota(ACCOUNT, "2026-12-31T08:00:00.000Z", 40.0),
+        quota(ACCOUNT, "2026-12-31T07:30:00.000Z", 30.0),
+        quota(ACCOUNT, "2026-12-31T09:00:00.000Z", -1.0),
+        quota("pribadi@example.com", "2026-12-31T09:00:00.000Z", 1.0),
+    ];
+    assert_eq!(
+        t.statuses(&key, &events).await,
+        ["accepted", "accepted", "duplicate", "rejected", "rejected"]
+    );
+    let s = t.login().await;
+    let row = t.get("/api/accounts", &s.cookie).await.json()["rows"][0].clone();
+    assert_eq!(row["quota_at"], "2026-12-31T08:00:00.000Z");
+    assert_eq!(row["quota"][0]["used_percent"], 40.0);
+    assert_eq!(row["quota"][0]["window"], "five_hour");
+    let path = format!("/api/accounts/{id}");
+    let reply = t.delete(&s, &path, json!({ "confirm": ACCOUNT })).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert_eq!(t.count("quota").await, 0);
 }
 
 #[tokio::test]

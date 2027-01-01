@@ -1,36 +1,20 @@
 namespace tracker.core
 
-pub fn read_codex(text: str, trace_id: Option<str>, seen_traces: Vec<str>) -> Excerpt {
+pub fn read_codex(text: str, trace_id: Option<str>) -> Excerpt {
     let x = Excerpt {}
     let wanted = trace_id.clone() ?? ""
     let turn = ""
     let current = ""
-    let started = false
-    let done = false
     for raw in text.lines() {
-        let line = std.json.Value.parse(raw) catch {
-            _ => {
-                if !done {
-                    x.proven = false
-                }
-                continue
-            }
-        }
+        let line = std.json.Value.parse(raw) catch { _ => continue }
         let kind = field(line, "type") ?? ""
         let .Some(p) = line.get_view("payload") else { continue }
         let sub = field(p, "type") ?? ""
         if kind == "session_meta" {
             x.cwd = field(p, "cwd")
-            if field(p, "forked_from_id").is_some() {
-                x.proven = false
-            }
             if p.get_view("git") is .Some(git) {
                 x.branch = field(git, "branch")
                 x.repo = field(git, "repository_url")
-            }
-        } else if kind == "compacted" {
-            if !done {
-                x.proven = false
             }
         } else if kind == "turn_context" {
             if !turn.is_empty() && (field(p, "turn_id") ?? "") == turn {
@@ -38,13 +22,8 @@ pub fn read_codex(text: str, trace_id: Option<str>, seen_traces: Vec<str>) -> Ex
                 x.cwd = .Some(cwd.clone())
             }
         } else if kind == "event_msg" && sub == "task_started" {
-            started = true
             current = field(p, "turn_id") ?? ""
-            let trace = field(p, "trace_id") ?? ""
-            if !done && (trace.is_empty() || !seen_traces.contains(trace)) {
-                x.proven = false
-            }
-            if !wanted.is_empty() && trace == wanted {
+            if !wanted.is_empty() && (field(p, "trace_id") ?? "") == wanted {
                 turn = current.clone()
                 x.found = true
             }
@@ -53,21 +32,61 @@ pub fn read_codex(text: str, trace_id: Option<str>, seen_traces: Vec<str>) -> Ex
                 let .Some(m) = field(p, "message") else { continue }
                 x.prompt = append_text(x.prompt, m)
             }
+        } else if kind == "event_msg" && sub == "token_count" {
+            if !turn.is_empty() && current == turn {
+                if codex_quota(p, field(line, "timestamp") ?? "") is .Some(q) {
+                    x.quota = .Some(q)
+                }
+            }
         } else if kind == "event_msg" && sub == "task_complete" {
             if !turn.is_empty() && (field(p, "turn_id") ?? "") == turn {
                 x.completed_at = parse_ms(field(line, "timestamp") ?? "")
-                done = true
             }
         } else if kind == "response_item" {
-            if !started {
-                x.proven = false
-            }
             if !turn.is_empty() {
                 codex_item(mut x, p, sub, turn)
             }
         }
     }
     x
+}
+
+fn codex_quota(p: std.json.Value, stamp: str) -> Option<QuotaReading> {
+    let at = parse_ms(stamp)?
+    let limits = p.get_view("rate_limits")?
+    let windows = Vec.new<Quota>()
+    for name in ["primary", "secondary"] {
+        let .Some(w) = limits.get_view(name) else { continue }
+        let .Some(used) = w.get_view("used_percent") else { continue }
+        let .Some(percent) = used.as_f64() else { continue }
+        let label = name.clone()
+        if w.get_view("window_minutes") is .Some(m) {
+            if m.as_u64() is .Some(minutes) {
+                label = window_name(minutes)
+            }
+        }
+        let resets: Option<str> = .None
+        if w.get_view("resets_at") is .Some(r) {
+            if r.as_u64() is .Some(seconds) {
+                resets = .Some(format_ms(seconds.to_i64() * 1000))
+            }
+        }
+        windows.push(Quota { window: label, used_percent: percent, resets_at: resets })
+    }
+    if windows.is_empty() {
+        return .None
+    }
+    .Some(QuotaReading { at: at, windows: windows })
+}
+
+fn window_name(minutes: u64) -> str {
+    if minutes == 300u64 {
+        return "five_hour"
+    }
+    if minutes == 10080u64 {
+        return "seven_day"
+    }
+    "${minutes}_minutes"
 }
 
 fn codex_item(mut x: Excerpt, p: std.json.Value, sub: str, turn: str) {

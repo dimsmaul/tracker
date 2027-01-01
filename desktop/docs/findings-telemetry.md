@@ -70,11 +70,11 @@ Codex metrics (delta sums and histograms, none with email or a session ID): `thr
 | `tokens_input` | `input_tokens` (excludes cache) | `input_token_count` (includes cached) |
 | `tokens_output` | `output_tokens` | `output_token_count` (includes reasoning) |
 | `tokens_cache_read` / `_write` | `cache_read_tokens` / `cache_creation_tokens` | `cached_token_count` / `cache_write_token_count` |
-| `tokens_reasoning` | not available | `reasoning_token_count` |
+| `tokens_reasoning` | session assistant `usage.output_tokens_details.thinking_tokens`, same on every entry of one `requestId` | `reasoning_token_count` |
 | `cost_usd_estimate` | `cost_usd` | not available (0.149.0 adds turn-level `codex.turn_cost`) |
 | `duration_ms` | `duration_ms` | not available per request (turn: session `task_complete.duration_ms`) |
-| `ttft_ms` | not available (2.1.268) | `ttft_ms` |
-| `status`, `error` | `api_request` = ok, `api_error` = error; `cancelled` not available (2.1.349) | `error.message` present = error (source); cancelled not available |
+| `ttft_ms` | `ttft_ms`, from 2.1.268 | `ttft_ms` |
+| `status`, `error` | `api_request` = ok, `api_error` = error; `request_status` = failed or cancelled, from 2.1.349 | `error.message` present = error (source); cancelled not available |
 | `attempt` | only on `api_error` | only on `api_request` (starts at 0) |
 | `reasoning_effort` | not seen on haiku (`effort`, docs) | `model_reasoning_effort` |
 | `service_tier` | `speed` only; session `usage.service_tier` | `service_tier` attribute when set (source; absent here) |

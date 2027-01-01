@@ -20,6 +20,7 @@ pub struct Request {
     user_name: String,
     tool_version: Option<String>,
     request_id: String,
+    prompt_id: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     status: Option<String>,
@@ -65,7 +66,7 @@ pub struct Detail {
 }
 
 const REQUESTS: &str = "SELECT r.occurred_at, r.account, u.name AS user_name, r.tool_version,
-    r.request_id, r.provider, r.model, r.status, r.error, r.attempt, r.tokens_input,
+    r.request_id, r.prompt_id, r.provider, r.model, r.status, r.error, r.attempt, r.tokens_input,
     r.tokens_output, r.tokens_cache_read, r.tokens_cache_write, r.tokens_reasoning,
     r.cost_usd_estimate, r.duration_ms, r.ttft_ms, r.reasoning_effort, r.service_tier,
     r.project_name AS project, r.project_path AS path, r.project_repo AS repo,

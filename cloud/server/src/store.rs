@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 
-use crate::event::{Event, clean, normalize_account, parse_time};
+use crate::event::{Event, Quota, clean, normalize_account, parse_time};
 
 pub enum Status {
     Accepted,
@@ -38,6 +38,11 @@ pub async fn save(db: &PgPool, key_id: i64, event: &Event) -> Result<Status, sql
     if registered.is_none_or(|(since,)| occurred_at < since) {
         return Ok(Status::Rejected);
     }
+    if let Some(windows) = &event.quota {
+        let saved = save_quota(&mut tx, &account, occurred_at, event, windows).await?;
+        tx.commit().await?;
+        return Ok(if saved { Status::Accepted } else { Status::Duplicate });
+    }
     let (inserted, owner_sql) = if event.request.is_some() {
         (
             insert_request(&mut tx, key_id, &account, occurred_at, event).await?,
@@ -69,6 +74,29 @@ pub async fn save(db: &PgPool, key_id: i64, event: &Event) -> Result<Status, sql
     Ok(status)
 }
 
+async fn save_quota(
+    tx: &mut Transaction<'_, Postgres>,
+    account: &str,
+    occurred_at: DateTime<Utc>,
+    event: &Event,
+    windows: &[Quota],
+) -> Result<bool, sqlx::Error> {
+    let windows = serde_json::to_string(windows).map_err(|e| sqlx::Error::Encode(e.into()))?;
+    let done = sqlx::query(
+        "INSERT INTO quota (tool, account, occurred_at, windows) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (tool, account) DO UPDATE
+            SET occurred_at = excluded.occurred_at, windows = excluded.windows
+            WHERE quota.occurred_at < excluded.occurred_at",
+    )
+    .bind(&event.tool)
+    .bind(account)
+    .bind(occurred_at)
+    .bind(windows)
+    .execute(&mut **tx)
+    .await?;
+    Ok(done.rows_affected() == 1)
+}
+
 async fn insert_request(
     tx: &mut Transaction<'_, Postgres>,
     key_id: i64,
@@ -85,9 +113,9 @@ async fn insert_request(
             request_id, provider, model, tokens_input, tokens_output, tokens_cache_read,
             tokens_cache_write, tokens_reasoning, cost_usd_estimate, duration_ms, ttft_ms,
             status, error, attempt, reasoning_effort, service_tier,
-            project_name, project_path, project_repo, project_branch)
+            project_name, project_path, project_repo, project_branch, prompt_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17,
-            $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)
+            $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(&event.id)
@@ -117,6 +145,7 @@ async fn insert_request(
     .bind(project.and_then(|p| clean(&p.path)))
     .bind(project.and_then(|p| clean(&p.repo)))
     .bind(project.and_then(|p| clean(&p.branch)))
+    .bind(clean(&r.prompt_id))
     .execute(&mut **tx)
     .await?;
     if done.rows_affected() == 0 {

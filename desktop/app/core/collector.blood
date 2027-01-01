@@ -12,6 +12,8 @@ pub struct Collector {
     requests: Vec<Request>
     metrics_held: Vec<Metric>
     seen_at: Map<str, i64>
+    quotas: Vec<Event>
+    quota_seen: Map<str, str>
     discarded: u64
 }
 
@@ -37,6 +39,8 @@ pub fn Collector.new() -> Collector {
         requests: [],
         metrics_held: [],
         seen_at: Map.new<str, i64>(),
+        quotas: [],
+        quota_seen: Map.new<str, str>(),
         discarded: 0u64,
     }
 }
@@ -57,6 +61,20 @@ pub fn Collector.observe_login(mut c: Collector, tool: str, dir: str, account: O
     let _ = c.logins.insert(key.clone(), login)
 }
 
+pub fn Collector.observe_quota(mut c: Collector, tool: str, account: str, reading: QuotaReading, now: i64) {
+    let .Some(registered) = c.registry.since(tool, account, now) else { return }
+    if reading.at < registered {
+        return
+    }
+    let e = quota_event(tool, account, reading)
+    let key = "${tool}\n${account}"
+    if (c.quota_seen.lookup(key) ?? "") == e.id {
+        return
+    }
+    let _ = c.quota_seen.insert(key, e.id.clone())
+    c.quotas.push(e)
+}
+
 pub fn Collector.logs(mut c: Collector, tool: str, dir: str, body: str, now: i64) {
     let .Some(t) = tool_from(tool) else { return }
     let _ = c.seen_at.insert(profile_key(t, dir), now)
@@ -75,6 +93,10 @@ pub fn Collector.tick(mut c: Collector, now: i64) needs { std.sys.Fs, sql.Db } f
     for item in c.ready(now) {
         store_put(c.finish(item), now)?
     }
+    for e in c.quotas {
+        store_put(e, now)?
+    }
+    c.quotas = []
     store_purge(now)?
 }
 
@@ -130,8 +152,8 @@ pub fn Collector.ingest(mut c: Collector, records: Vec<Record>, now: i64) {
                 let s = c.session(key)
                 if c.registered(p.tool, p.account, now) {
                     s.prompts.push(p.clone())
-                } else {
-                    s.unclean = true
+                } else if p.prompt_id.clone() is .Some(id) {
+                    s.sent_prompts.push(id.clone())
                 }
                 let _ = c.sessions.insert(key.clone(), s)
             }
@@ -141,8 +163,6 @@ pub fn Collector.ingest(mut c: Collector, records: Vec<Record>, now: i64) {
                 if c.registered(Tool.Codex, st.account, now) {
                     s.opened_at = .Some(st.at)
                     s.provider = st.provider.clone()
-                } else {
-                    s.unclean = true
                 }
                 let _ = c.sessions.insert(key.clone(), s)
             }
@@ -151,8 +171,6 @@ pub fn Collector.ingest(mut c: Collector, records: Vec<Record>, now: i64) {
                 let s = c.session(key)
                 if c.registered(t.tool, t.account, now) {
                     s.tools.push(t.clone())
-                } else {
-                    s.unclean = true
                 }
                 let _ = c.sessions.insert(key.clone(), s)
             }
@@ -178,11 +196,9 @@ pub fn Collector.ready(mut c: Collector, now: i64) -> Vec<Ready> {
         }
         match verdict {
             .Accept => {
-                s.accepted.push(q.request_id.clone() ?? "")
                 out.push(.Req(q.clone()))
             }
             .Drop => {
-                s.unclean = true
                 c.discarded += 1u64
             }
             .Hold => {
@@ -226,7 +242,8 @@ fn Collector.finish_request(mut c: Collector, q: Request) -> Event needs { std.s
     let x = Excerpt {}
     if q.tool == Tool.ClaudeCode {
         if claude_session(q.profile, q.session_id) is .Some(text) {
-            x = read_claude(text, q.request_id.clone() ?? "", q.prompt_id, s.accepted, s.prompt_ids())
+            x = read_claude(text, q.request_id.clone() ?? "", q.prompt_id, q.failed)
+            full.tokens_reasoning = x.tokens_reasoning
         }
     } else {
         full.provider = s.provider.clone()
@@ -235,13 +252,14 @@ fn Collector.finish_request(mut c: Collector, q: Request) -> Event needs { std.s
             trace = p.trace_id.clone()
         }
         if codex_session(q.profile, q.session_id) is .Some(text) {
-            x = read_codex(text, trace, s.trace_ids())
+            x = read_codex(text, trace)
+        }
+        full.prompt_id = trace.clone()
+        if x.quota.clone() is .Some(reading) {
+            c.observe_quota(q.tool.name(), q.account.clone() ?? "", reading, q.at)
         }
     }
-    if x.found && !x.proven {
-        s.unclean = true
-    }
-    let allowed = x.found && !s.unclean && !(q.query_source.clone() ?? "").contains("compact")
+    let allowed = x.found && !(q.query_source.clone() ?? "").contains("compact")
     if q.tool == Tool.Codex {
         allowed = allowed && s.opened_at.is_some() && s.last_of_turn(q.at, x.completed_at)
     }

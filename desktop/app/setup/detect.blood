@@ -6,6 +6,7 @@ pub struct ToolLogin {
     pub supported: bool
     pub state: str
     pub account: Option<str>
+    pub quota: Option<tracker.core.QuotaReading> = .None
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -86,6 +87,45 @@ priv fn claude_email(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
     account.opt_str("emailAddress")?
 }
 
+priv fn claude_quota(bytes: [u8]) -> Option<tracker.core.QuotaReading> fails { std.json.Bad } {
+    let root = std.json.Cursor.new(bytes)
+    let .Some(account) = root.get_field("oauthAccount")? else { return .None }
+    let .Some(cache) = root.get_field("cachedUsageUtilization")? else { return .None }
+    if !(account.kind()? is .Object) || !(cache.kind()? is .Object) {
+        return .None
+    }
+    let owner = cache.opt_str("accountUuid")? ?? ""
+    if owner.is_empty() || owner != (account.opt_str("accountUuid")? ?? "") {
+        return .None
+    }
+    let .Some(at) = cache.opt_u64("fetchedAtMs")? else { return .None }
+    let .Some(usage) = cache.get_field("utilization")? else { return .None }
+    if !(usage.kind()? is .Object) {
+        return .None
+    }
+    let windows: Vec<tracker.core.Quota> = []
+    for name in ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"] {
+        let .Some(w) = usage.get_field(name)? else { continue }
+        if !(w.kind()? is .Object) {
+            continue
+        }
+        let used = w.opt_f64("utilization_precise")?
+        if used.is_none() {
+            used = w.opt_f64("utilization")?
+        }
+        let .Some(percent) = used else { continue }
+        let resets: Option<str> = .None
+        if tracker.core.parse_ms(w.opt_str("resets_at")? ?? "") is .Some(ms) {
+            resets = .Some(tracker.core.format_ms(ms))
+        }
+        windows.push(tracker.core.Quota { window: name.clone(), used_percent: percent, resets_at: resets })
+    }
+    if windows.is_empty() {
+        return .None
+    }
+    .Some(tracker.core.QuotaReading { at: at.to_i64(), windows: windows })
+}
+
 priv fn claude_login(dir: str) -> ToolLogin needs { std.sys.Env, std.sys.Fs } {
     if claude_overridden(dir) {
         return login_of("claude_code", dir, "no_account", .None)
@@ -102,7 +142,9 @@ priv fn claude_login(dir: str) -> ToolLogin needs { std.sys.Env, std.sys.Fs } {
     match found {
         .Ok(email) => {
             if email is .Some(raw) {
-                named("claude_code", dir, raw)
+                let login = named("claude_code", dir, raw)
+                login.quota = claude_quota(bytes) catch { _ => .None }
+                login
             } else {
                 login_of("claude_code", dir, "logged_out", .None)
             }

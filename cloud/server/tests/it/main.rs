@@ -250,7 +250,7 @@ fn tool_event(tool: &str, session: &str, request_id: &str, project: &str) -> Val
         "session_id": session,
         "occurred_at": "2026-12-31T07:02:00.000Z",
         "request": {
-            "request_id": request_id, "provider": "anthropic", "model": "m",
+            "request_id": request_id, "prompt_id": "prompt-1", "provider": "anthropic", "model": "m",
             "tokens_input": 1200, "tokens_output": 300, "tokens_cache_read": 0,
             "tokens_cache_write": 0, "tokens_reasoning": null, "cost_usd_estimate": 0.0123,
             "duration_ms": 2400, "ttft_ms": 600, "status": "ok", "error": null,

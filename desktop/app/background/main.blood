@@ -16,6 +16,14 @@ fn local_offset_ms() -> i64 needs { std.sys.Process } {
     parse_offset_ms(out.stdout)
 }
 
+fn observe(mut s: State, p: tracker.setup.Profile, login: tracker.setup.ToolLogin, account: Option<str>, now: i64) {
+    tracker.core.Collector.observe_login(mut s.core, p.tool, p.dir, account, now)
+    let .Some(name) = account.clone() else { return }
+    if login.quota.clone() is .Some(reading) {
+        tracker.core.Collector.observe_quota(mut s.core, p.tool, name, reading, now)
+    }
+}
+
 fn observe_logins(state: std.sync.Shared<std.sync.Mutex<State>>, profiles: Vec<tracker.setup.Profile>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     for p in profiles {
         let now = now_ms()
@@ -24,7 +32,7 @@ fn observe_logins(state: std.sync.Shared<std.sync.Mutex<State>>, profiles: Vec<t
         if login.state == "logged_in" {
             account = login.account.clone()
         }
-        std.sync.Shared.with_mutex(state) { s => tracker.core.Collector.observe_login(mut s.core, p.tool, p.dir, account, now) }
+        std.sync.Shared.with_mutex(state) { s => observe(mut s, p, login, account, now) }
     }
 }
 

@@ -53,7 +53,7 @@ All take the optional filters `from`, `to` (WIB dates, inclusive), `team`, `user
   "session_id": "s1",
   "requests": [{
     "occurred_at": "2026-12-31T07:02:00.000Z", "account": "ai@kantor.example", "user": "Dimas",
-    "tool_version": "0.146.0", "request_id": "r1", "provider": "openai", "model": "gpt-5",
+    "tool_version": "0.146.0", "request_id": "r1", "prompt_id": "p1", "provider": "openai", "model": "gpt-5",
     "status": "ok", "error": null, "attempt": 1,
     "tokens_input": 12000, "tokens_output": 900, "tokens_cache_read": 0, "tokens_cache_write": 0, "tokens_reasoning": null,
     "cost_usd_estimate": null, "duration_ms": 2400, "ttft_ms": 600, "reasoning_effort": null, "service_tier": null,
@@ -69,7 +69,7 @@ All take the optional filters `from`, `to` (WIB dates, inclusive), `team`, `user
 
 ## Management
 
-- `GET /api/accounts` → `{ "rows": [{ "id", "tool", "account", "active", "registered_at" }] }`
+- `GET /api/accounts` → `{ "rows": [{ "id", "tool", "account", "active", "registered_at", "quota": [{ "window", "used_percent", "resets_at" }] | null, "quota_at" }] }`
 - `POST /api/accounts` `{ "tool", "account" }` → `201`. Unsupported tool `400`. An already registered pair is `409`.
 - `POST /api/accounts/{id}/active` `{ "active": false }` → `204`
 - `DELETE /api/accounts/{id}` `{ "confirm": "<account typed again>" }` → `204`. Deletes all its data. `400 confirm_mismatch` deletes nothing.

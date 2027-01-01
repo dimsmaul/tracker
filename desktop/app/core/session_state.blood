@@ -1,12 +1,10 @@
 namespace tracker.core
 
 pub struct Session {
-    unclean: bool = false
     opened_at: Option<i64> = .None
     provider: str = ""
     prompts: Vec<Prompt> = []
     tools: Vec<ToolResult> = []
-    accepted: Vec<str> = []
     request_times: Vec<i64> = []
     sent_prompts: Vec<str> = []
 }
@@ -48,24 +46,6 @@ pub fn Session.started_at(s: Session, q: Request) -> Option<i64> {
         }
     }
     .None
-}
-
-pub fn Session.prompt_ids(s: Session) -> Vec<str> {
-    let out = Vec.new<str>()
-    for p in s.prompts {
-        let .Some(id) = p.prompt_id.clone() else { continue }
-        out.push(id)
-    }
-    out
-}
-
-pub fn Session.trace_ids(s: Session) -> Vec<str> {
-    let out = Vec.new<str>()
-    for p in s.prompts {
-        let .Some(id) = p.trace_id.clone() else { continue }
-        out.push(id)
-    }
-    out
 }
 
 pub fn Session.last_of_turn(s: Session, at: i64, completed_at: Option<i64>) -> bool {

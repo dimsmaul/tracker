@@ -3,6 +3,7 @@ namespace tracker.core
 @derive(std.Json)
 pub struct RequestBody {
     request_id: str
+    prompt_id: Option<str>
     provider: str
     model: str
     tokens_input: Option<u64>
@@ -52,6 +53,18 @@ pub struct Activity {
 }
 
 @derive(std.Json)
+pub struct Quota {
+    pub window: str
+    pub used_percent: f64
+    pub resets_at: Option<str>
+}
+
+pub struct QuotaReading {
+    pub at: i64
+    pub windows: Vec<Quota>
+}
+
+@derive(std.Json)
 pub struct Event {
     id: str
     kind: str
@@ -64,6 +77,7 @@ pub struct Event {
     project: Option<Project>
     content: Option<Content>
     activity: Option<Activity>
+    quota: Option<Vec<Quota>>
 }
 
 pub fn event_id(tool: str, account: str, session_id: str, key: str) -> str {
@@ -90,6 +104,7 @@ pub fn request_event(q: Request, move project: Option<Project>, move content: Op
     let request_id = q.request_id.clone() ?? ""
     let body = RequestBody {
         request_id: request_id.clone(),
+        prompt_id: q.prompt_id.clone(),
         provider: q.provider.clone(),
         model: q.model.clone(),
         tokens_input: q.tokens_input,
@@ -100,7 +115,7 @@ pub fn request_event(q: Request, move project: Option<Project>, move content: Op
         cost_usd_estimate: q.cost_usd,
         duration_ms: q.duration_ms,
         ttft_ms: q.ttft_ms,
-        status: if q.failed { "error" } else { "ok" },
+        status: if q.failed { "error" } else if q.cancelled { "cancelled" } else { "ok" },
         error: clean_text(q.error.clone()),
         attempt: q.attempt,
         reasoning_effort: q.reasoning_effort.clone(),
@@ -118,6 +133,25 @@ pub fn request_event(q: Request, move project: Option<Project>, move content: Op
         project: project,
         content: content,
         activity: .None,
+        quota: .None,
+    }
+}
+
+pub fn quota_event(tool: str, account: str, reading: QuotaReading) -> Event {
+    let occurred = format_ms(reading.at)
+    Event {
+        id: event_id(tool, account, "quota", occurred),
+        kind: "quota",
+        tool: tool.clone(),
+        tool_version: .None,
+        account: account.clone(),
+        session_id: "quota",
+        occurred_at: occurred.clone(),
+        request: .None,
+        project: .None,
+        content: .None,
+        activity: .None,
+        quota: .Some(reading.windows.clone()),
     }
 }
 
@@ -139,5 +173,6 @@ pub fn activity_event(m: Metric) -> Event {
         project: .None,
         content: .None,
         activity: .Some(Activity { metric: m.metric.clone(), value: m.value, window_start: window.clone() }),
+        quota: .None,
     }
 }

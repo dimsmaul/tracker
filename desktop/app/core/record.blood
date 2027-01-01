@@ -44,6 +44,7 @@ pub struct Request {
     duration_ms: Option<u64> = .None
     ttft_ms: Option<u64> = .None
     failed: bool = false
+    cancelled: bool = false
     error: Option<str> = .None
     attempt: Option<u64> = .None
     reasoning_effort: Option<str> = .None

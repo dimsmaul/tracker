@@ -31,7 +31,8 @@ pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>) -
     if name != "api_request" && name != "api_error" {
         return .None
     }
-    let failed = name == "api_error"
+    let ended = text_of(attrs, "request_status") ?? ""
+    let failed = name == "api_error" || ended == "failed"
     let model = text_of(attrs, "model")?
     .Some(.Req(Request {
         tool: .ClaudeCode,
@@ -41,7 +42,7 @@ pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>) -
         occurred_at: stamp,
         model: model,
         account: account,
-        request_id: text_of(attrs, "request_id"),
+        request_id: .Some(claude_request_id(attrs, stamp)),
         prompt_id: text_of(attrs, "prompt.id"),
         tool_version: version.clone(),
         provider: "anthropic",
@@ -51,13 +52,26 @@ pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>) -
         tokens_cache_write: number_of(attrs, "cache_creation_tokens"),
         cost_usd: decimal_of(attrs, "cost_usd"),
         duration_ms: number_of(attrs, "duration_ms"),
+        ttft_ms: number_of(attrs, "ttft_ms"),
         failed: failed,
+        cancelled: ended == "cancelled",
         error: if failed { text_of(attrs, "error") } else { .None },
         attempt: number_of(attrs, "attempt"),
         reasoning_effort: text_of(attrs, "effort"),
         service_tier: text_of(attrs, "speed"),
         query_source: text_of(attrs, "query_source"),
     }))
+}
+
+fn claude_request_id(attrs: Map<str, str>, stamp: str) -> str {
+    if text_of(attrs, "request_id") is .Some(id) {
+        return id
+    }
+    if text_of(attrs, "client_request_id") is .Some(id) {
+        return id
+    }
+    let sequence = text_of(attrs, "event.sequence") ?? ""
+    "${stamp}-${sequence}"
 }
 
 pub fn success_of(attrs: Map<str, str>) -> Option<bool> {

@@ -10,13 +10,14 @@ pub struct Call {
 
 pub struct Excerpt {
     found: bool = false
-    proven: bool = true
     cwd: Option<str> = .None
     branch: Option<str> = .None
     repo: Option<str> = .None
     prompt: Option<str> = .None
     response: Option<str> = .None
     completed_at: Option<i64> = .None
+    tokens_reasoning: Option<u64> = .None
+    quota: Option<QuotaReading> = .None
     calls: Vec<Call> = []
 }
 

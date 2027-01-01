@@ -44,6 +44,7 @@ An event is `rejected` when its `tool` and `account` pair is not active, or when
   "occurred_at": "2026-12-31T07:02:00.000Z",
   "request": {
     "request_id": "string",
+    "prompt_id": "string or null",
     "provider": "anthropic",
     "model": "string",
     "tokens_input": 1200,
@@ -66,14 +67,17 @@ An event is `rejected` when its `tool` and `account` pair is not active, or when
     "response": "string or null",
     "tools": [{ "name": "Read", "success": true, "duration_ms": 12, "input": null, "output": null }]
   },
-  "activity": null
+  "activity": null,
+  "quota": null
 }
 ```
 
-- `id` = SHA-256 hex of `tool`, `account`, `session_id` and `request_id` joined with `\n`. For activity, `request_id` is replaced by `metric`, `window_start` and `occurred_at`, also joined with `\n`.
-- `kind`: `request` or `activity`. `tool`: as listed above. `status`: `ok`, `error` or `cancelled`.
+- `id` = SHA-256 hex of `tool`, `account`, `session_id` and `request_id` joined with `\n`. For activity, `request_id` is replaced by `metric`, `window_start` and `occurred_at`, also joined with `\n`. For quota it is replaced by `occurred_at`.
+- `request_id`: the provider's ID. A Claude Code request that failed before it got one uses `client_request_id`, otherwise its timestamp and event number.
+- `prompt_id`: the same for every request of one prompt.
+- `kind`: `request`, `activity` or `quota`. `tool`: as listed above. `status`: `ok`, `error` or `cancelled`.
 - `tokens_input` excludes cache tokens for every tool, so Codex values have the cached part subtracted. `tokens_output` includes reasoning, and `tokens_reasoning` is the part of it spent on reasoning.
-- `project` and `content` may be `null`. `content` is `null` unless the whole session is known to use registered accounts.
+- `project` and `content` may be `null`. `content` is `null` when the tool's session file has no entry for the request.
 - For `kind: "activity"`, `request`, `project` and `content` are `null`, and `activity` is:
 
 ```json
@@ -81,3 +85,11 @@ An event is `rejected` when its `tool` and `account` pair is not active, or when
 ```
 
 `metric`: `active_seconds`, `lines_added`, `lines_removed`, `commits` or `pull_requests`. `value` is the increase within the window.
+
+- For `kind: "quota"`, `session_id` is `quota`, `occurred_at` is when the tool read the quota, every other part is `null`, and `quota` has 1 to 16 windows:
+
+```json
+[{ "window": "five_hour", "used_percent": 20.5, "resets_at": "2026-12-31T12:00:00.000Z" }]
+```
+
+`window`: `five_hour`, `seven_day`, `seven_day_opus`, `seven_day_sonnet` or `<n>_minutes`. The Cloud keeps only the newest reading of each account. An older or repeated one is `duplicate`.

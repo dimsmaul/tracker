@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::App;
 use crate::audit;
 use crate::error::{Api, Fail};
-use crate::event::{normalize_account, supported, valid_account};
-use crate::web::{Admin, Rows, time};
+use crate::event::{Quota, normalize_account, supported, valid_account};
+use crate::web::{Admin, Rows, maybe_time, time};
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Account {
@@ -19,6 +19,12 @@ pub struct Account {
     active: bool,
     #[serde(serialize_with = "time")]
     registered_at: DateTime<Utc>,
+    #[serde(serialize_with = "maybe_time")]
+    quota_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    quota_text: Option<String>,
+    #[sqlx(skip)]
+    quota: Option<Vec<Quota>>,
 }
 
 #[derive(Deserialize)]
@@ -38,11 +44,19 @@ pub struct Confirm {
 }
 
 pub async fn list(_: Admin, State(app): State<App>) -> Api<Json<Rows<Account>>> {
-    let rows = sqlx::query_as(
-        "SELECT id, tool, account, active, registered_at FROM accounts ORDER BY account",
+    let mut rows: Vec<Account> = sqlx::query_as(
+        "SELECT a.id, a.tool, a.account, a.active, a.registered_at, q.occurred_at AS quota_at,
+            q.windows AS quota_text
+         FROM accounts a LEFT JOIN quota q USING (tool, account) ORDER BY account",
     )
     .fetch_all(&app.db)
     .await?;
+    for row in &mut rows {
+        row.quota = row
+            .quota_text
+            .take()
+            .and_then(|text| serde_json::from_str(&text).ok());
+    }
     Ok(Json(Rows { rows }))
 }
 

@@ -1,6 +1,6 @@
 namespace tracker.core
 
-pub fn read_claude(text: str, request_id: str, prompt_id: Option<str>, known_requests: Vec<str>, known_prompts: Vec<str>) -> Excerpt {
+pub fn read_claude(text: str, request_id: str, prompt_id: Option<str>, failed: bool) -> Excerpt {
     let x = Excerpt {}
     let lines = text.lines()
     let last: Option<u64> = .None
@@ -10,52 +10,48 @@ pub fn read_claude(text: str, request_id: str, prompt_id: Option<str>, known_req
             last = .Some(i)
         }
     }
-    let .Some(end) = last else { return x }
-    x.found = true
+    if last.is_none() && !failed {
+        return x
+    }
+    let end = last ?? lines.len()
+    x.found = last.is_some()
     let wanted_prompt = prompt_id.clone() ?? ""
     for i in 0..lines.len() {
-        let before = i <= end
-        let line = std.json.Value.parse(lines[i]) catch {
-            _ => {
-                if before {
-                    x.proven = false
-                }
-                continue
-            }
-        }
+        let line = std.json.Value.parse(lines[i]) catch { _ => continue }
         let kind = field(line, "type") ?? ""
-        if before && (kind == "summary" || (field(line, "subtype") ?? "") == "compact_boundary" || flag(line, "isCompactSummary")) {
-            x.proven = false
-        }
         let .Some(message) = line.get_view("message") else { continue }
         let .Some(content) = message.get_view("content") else { continue }
         if kind == "assistant" {
-            let rid = field(line, "requestId") ?? ""
-            if rid == request_id {
+            if (field(line, "requestId") ?? "") == request_id {
                 claude_response(mut x, line, content)
-            } else if before {
-                let synthetic = rid.is_empty() && (field(message, "model") ?? "") == "<synthetic>"
-                if !synthetic && !known_requests.contains(rid) {
-                    x.proven = false
+                if thinking_tokens(message) is .Some(n) {
+                    x.tokens_reasoning = .Some(n)
                 }
             }
         } else if kind == "user" {
-            if claude_results(mut x, content) ||flag(line, "isMeta") || flag(line, "isSidechain") {
+            if claude_results(mut x, content) || flag(line, "isMeta") || flag(line, "isSidechain") || flag(line, "isCompactSummary") {
                 continue
             }
             let pid = field(line, "promptId") ?? ""
-            if before {
-                if pid.is_empty() || !known_prompts.contains(pid) {
-                    x.proven = false
-                }
-                if !pid.is_empty() && pid == wanted_prompt {
-                    let .Some(t) = blocks_text(content) else { continue }
-                    x.prompt = append_text(x.prompt, t)
+            if i <= end && !pid.is_empty() && pid == wanted_prompt {
+                let .Some(t) = blocks_text(content) else { continue }
+                x.prompt = append_text(x.prompt, t)
+                if last.is_none() {
+                    x.found = true
+                    x.cwd = field(line, "cwd")
+                    x.branch = field(line, "gitBranch")
                 }
             }
         }
     }
     x
+}
+
+fn thinking_tokens(message: std.json.Value) -> Option<u64> {
+    let usage = message.get_view("usage")?
+    let details = usage.get_view("output_tokens_details")?
+    let n = details.get_view("thinking_tokens")?
+    n.as_u64()
 }
 
 fn claude_response(mut x: Excerpt, line: std.json.Value, content: std.json.Value) {

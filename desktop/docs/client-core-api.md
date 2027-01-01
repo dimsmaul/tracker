@@ -19,6 +19,7 @@ pub fn store_init() needs { sql.Db } fails { sql.Error }
 pub fn Collector.new() -> Collector
 pub fn Collector.load_config(mut c: Collector, body: str, now: i64) -> bool needs { sql.Db } fails { sql.Error }
 pub fn Collector.observe_login(mut c: Collector, tool: str, dir: str, account: Option<str>, now: i64)
+pub fn Collector.observe_quota(mut c: Collector, tool: str, account: str, reading: QuotaReading, now: i64)
 pub fn Collector.logs(mut c: Collector, tool: str, dir: str, body: str, now: i64)
 pub fn Collector.metrics(mut c: Collector, tool: str, dir: str, body: str, now: i64)
 pub fn Collector.tick(mut c: Collector, now: i64) needs { std.sys.Fs, sql.Db } fails { sql.Error }
@@ -26,6 +27,7 @@ pub fn Collector.tick(mut c: Collector, now: i64) needs { std.sys.Fs, sql.Db } f
 
 - `load_config`: `body` is the raw `200` body of `/v1/config`. `false` means malformed and nothing changed. On `true` it also deletes queue and history of accounts no longer active.
 - `observe_login`: pass `account` only when `ToolLogin.state == "logged_in"`, else `.None`. Call every 2 s for every profile in settings.
+- `observe_quota`: pass `ToolLogin.quota` of the signed in account. Unregistered accounts, readings from before registration and repeated readings are ignored. Codex quota needs no call, it comes from the session file.
 - `logs` / `metrics`: feed the raw OTLP JSON. In memory only, never fails. `metrics` ignores Codex.
 - `tick`: decides held items, reads session files, stores accepted events, purges rows older than 7 days.
 
@@ -84,10 +86,12 @@ pub fn store_usage(now: i64) -> UsageReport needs { sql.Db } fails { sql.Error }
 `/local/sent` is `std.json.encode(store_sent(limit, before))`: newest first, status `queued`, `sent` or `rejected`. `limit` is clamped to 1..500.
 `/local/status`: Background adds `state` (`key_rejected` and `cloud_unreachable` are its own; `config_expired` when `CoreStatus.config_expired`) and `profiles`. `day_start` is local midnight in Unix ms. `config_expired` is also true before the first config.
 
-## Clean sessions (when `content` is not null)
+## When `content` is not null
 
-Session state is memory only, so after a restart every open session sends numbers only. A dropped request, or a telemetry event without a registered account, marks its session unclean for good.
+Content follows the request: an accepted request sends its own prompt, response and tool calls, also in a resumed or compacted session. Older history in the session file is never sent, and neither are compaction summaries. A new answer can still quote older history.
 
-Claude Code proof, checked on the session file at each request: every assistant entry up to this request has a `requestId` this collector accepted, every user text entry up to it has a `promptId` seen on a `user_prompt` from a registered account, and there is no compaction marker or unreadable line. A resumed session carries history with IDs the collector never saw, so it fails. No file or no matching entry: no content for that request.
+The only test is whether the request's account is registered. A session that switched accounts sends content for its registered requests and nothing for the others. A prompt typed under an unregistered account is never sent.
 
-Codex proof: `conversation_starts` seen, and every `task_started` in the file has a `trace_id` seen on a `user_prompt` of this conversation; no fork or compaction. Text is attached only to the last request of a completed turn.
+Claude Code: the entry is found by `requestId` and the prompt by `promptId`. No file or no matching entry: no content for that request.
+
+Codex: needs `conversation_starts`, and finds the turn by `trace_id`. Text is attached only to the last request of a completed turn.

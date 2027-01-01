@@ -49,6 +49,30 @@ test "scan finds profiles, accounts and unsupported tools" {
     }
 }
 
+test "claude quota is read only for the signed in account" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            let text = r#"{"oauthAccount":{"emailAddress":"dev@kantor.example","accountUuid":"u1"},"cachedUsageUtilization":{"fetchedAtMs":1767200520000,"accountUuid":"u1","utilization":{"five_hour":null,"seven_day":{"utilization":21,"utilization_precise":20.5,"resets_at":"2027-01-06T15:00:00+00:00"},"seven_day_opus":{"utilization":3,"resets_at":null}}}}"#
+            seed("${home}/.claude.json", text)?
+            let q = read_login("claude_code", "${home}/.claude").quota ?? tracker.core.QuotaReading { at: 0, windows: [] }
+            assert q.at == 1767200520000
+            assert q.windows.len() == 2
+            assert q.windows[0].window == "seven_day"
+            assert q.windows[0].used_percent == 20.5
+            assert (q.windows[0].resets_at ?? "") == "2027-01-06T15:00:00.000Z"
+            assert q.windows[1].used_percent == 3.0
+            seed("${home}/.claude.json", text.replace(r#""accountUuid":"u1","utilization""#, r#""accountUuid":"u2","utilization""#))?
+            let other = read_login("claude_code", "${home}/.claude")
+            assert other.state == "logged_in"
+            assert other.quota.is_none()
+        }
+    }
+}
+
 test "logged out, api key override and broken files give no account" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.new()?

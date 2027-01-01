@@ -60,6 +60,17 @@ CREATE TABLE IF NOT EXISTS request (
     FOREIGN KEY (tool, account) REFERENCES accounts (tool, account)
 );
 
+ALTER TABLE request ADD COLUMN IF NOT EXISTS prompt_id TEXT;
+
+CREATE TABLE IF NOT EXISTS quota (
+    tool TEXT NOT NULL,
+    account TEXT NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    windows TEXT NOT NULL,
+    PRIMARY KEY (tool, account),
+    FOREIGN KEY (tool, account) REFERENCES accounts (tool, account) ON DELETE CASCADE
+);
+
 CREATE INDEX IF NOT EXISTS request_session ON request (key_id, tool, session_id);
 CREATE INDEX IF NOT EXISTS request_time ON request (occurred_at);
 

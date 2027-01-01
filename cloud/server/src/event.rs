@@ -17,11 +17,20 @@ pub struct Event {
     pub project: Option<Project>,
     pub content: Option<Content>,
     pub activity: Option<Activity>,
+    pub quota: Option<Vec<Quota>>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Quota {
+    pub window: String,
+    pub used_percent: f64,
+    pub resets_at: Option<String>,
 }
 
 #[derive(Deserialize)]
 pub struct Request {
     pub request_id: String,
+    pub prompt_id: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
     pub tokens_input: Option<i64>,
@@ -112,10 +121,11 @@ pub fn clean(value: &Option<String>) -> Option<String> {
 
 impl Event {
     pub fn is_valid(&self) -> bool {
-        let shape = match (self.kind.as_str(), &self.request, &self.activity) {
-            ("request", Some(r), None) => {
+        let shape = match (self.kind.as_str(), &self.request, &self.activity, &self.quota) {
+            ("request", Some(r), None, None) => {
                 !r.request_id.is_empty()
                     && r.request_id.len() <= 512
+                    && r.prompt_id.as_ref().is_none_or(|p| p.len() <= 512)
                     && matches!(
                         r.status.as_deref(),
                         None | Some("ok" | "error" | "cancelled")
@@ -134,7 +144,17 @@ impl Event {
                     .all(|n| n.is_none_or(|n| n >= 0))
                     && r.cost_usd_estimate.is_none_or(|c| c >= 0.0)
             }
-            ("activity", None, Some(a)) => {
+            ("quota", None, None, Some(windows)) => {
+                self.project.is_none()
+                    && self.content.is_none()
+                    && (1..=16).contains(&windows.len())
+                    && windows.iter().all(|w| {
+                        (1..=64).contains(&w.window.len())
+                            && (0.0..=1000.0).contains(&w.used_percent)
+                            && w.resets_at.as_ref().is_none_or(|at| parse_time(at).is_some())
+                    })
+            }
+            ("activity", None, Some(a), None) => {
                 self.project.is_none()
                     && self.content.is_none()
                     && matches!(
@@ -164,6 +184,7 @@ impl Event {
             (None, Some(a)) => {
                 format!("{}\n{}\n{}", a.metric, a.window_start, self.occurred_at)
             }
+            _ if self.quota.is_some() => self.occurred_at.clone(),
             _ => return None,
         };
         let joined = format!(
