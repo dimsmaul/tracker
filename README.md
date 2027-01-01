@@ -76,7 +76,7 @@ Tables are created on first start. Set `TRUST_PROXY=1` only behind a proxy that 
 
 1. In the admin site, register the account's email under **AI accounts**.
 2. Under **People & laptops**, add the person and create a key for the laptop. The key is shown once.
-3. On the laptop, download the macOS zip from [Releases](https://github.com/dimsmaul/tracker/releases), unzip it and move the app to Applications.
+3. On the laptop, download the macOS `.dmg` from [Releases](https://github.com/dimsmaul/tracker/releases), open it and drag the app to Applications.
 4. The app is not notarized by Apple. If macOS blocks it, allow it in System Settings, Privacy & Security.
 5. Open the app, enter the server address and the key, and turn on tracking.
 6. Restart open Claude Code and Codex sessions. Sessions that were already running are not recorded.

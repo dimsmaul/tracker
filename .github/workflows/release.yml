@@ -120,11 +120,11 @@ jobs:
       - name: Package
         run: |
           VERSION="${GITHUB_REF_NAME#v}" desktop/package.sh
-          ditto -c -k --keepParent "desktop/app/dist/AI Usage Tracker.app" "ai-usage-tracker-$GITHUB_REF_NAME-macos-arm64.zip"
+          desktop/dmg.sh "$PWD/ai-usage-tracker-$GITHUB_REF_NAME-macos-arm64.dmg"
       - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: ai-usage-tracker-*.zip
+          path: ai-usage-tracker-*.dmg
           if-no-files-found: error
 
   windows:
