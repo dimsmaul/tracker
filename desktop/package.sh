@@ -7,7 +7,8 @@ app="$ROOT/desktop/app/dist/AI Usage Tracker.app"
 "$ROOT/scripts/build.sh" desktop blood build tracker.desktop.main -o build/tracker-desktop
 
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$ROOT/desktop/icon/AppIcon.icns" "$app/Contents/Resources/"
 cp "$ROOT/desktop/app/build/tracker-background" "$ROOT/desktop/app/build/tracker-desktop" "$app/Contents/MacOS/"
 
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -21,6 +22,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <string>io.cavos.ai-usage-tracker</string>
   <key>CFBundleExecutable</key>
   <string>tracker-desktop</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>

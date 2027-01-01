@@ -364,7 +364,7 @@ fn draw_setup(p: Palette, s: State, mut v: ui.View<Msg>) {
     v.col("setup", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(32.0) }) { mut v =>
         let st = surface(p, mut v)
         v.col("card", ui.Box { style: st, w: .Fixed { pt: 400.0 }, gap: 16.0, pad: ui.Insets.all(24.0) }) { mut v =>
-            mark(p, mut v, 40.0)
+            mark(mut v, 40.0)
             v.col("head", ui.Box { gap: 8.0 }) { mut v =>
                 txt(mut v, "title", "Connect this laptop", title_font(), p.text)
                 txt(mut v, "sub", "Enter the cloud address and key from your office admin.", body_font(), p.muted)
@@ -575,10 +575,18 @@ fn flow(p: Palette, s: State, mut v: ui.View<Msg>, name: str) {
 
 const ACTION_W: f32 = 152.0
 
-fn mark(p: Palette, mut v: ui.View<Msg>, size: f32) {
-    let st = v.style(ui.Style { bg: .Some(rgb(p.primary)), radius: 7.0 })
-    v.col("mark", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
-        v.system_symbol("i", "chart.bar.fill", size - 8.0, size / 2.0, 1u8, .Color { color: rgb(p.on_fill) })
+fn mark(mut v: ui.View<Msg>, size: f32) {
+    let unit = size / 24.0
+    let st = v.style(ui.Style { bg: .Some(rgb(0x0A0A0Au32)), radius: unit * 5.5 })
+    let bars: Vec<(str, f32, u32)> = [("a", 0.0, 0x70C08Au32), ("b", 3.2, 0x72C289u32), ("c", 6.4, 0x74C487u32), ("d", 3.2, 0x4FB29Bu32), ("e", 0.0, 0x2CA1AEu32)]
+    v.row("mark", ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, gap: unit * 0.7, pad: ui.Insets.xy(unit * 3.6, unit * 5.4) }) { mut v =>
+        v.decorative()
+        for (key, top, color) in bars {
+            v.col(key, ui.Box { w: .Fixed { pt: unit * 2.8 }, pad: ui.Insets { left: 0.0, top: unit * top, right: 0.0, bottom: 0.0 } }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(rgb(color)), radius: unit * 1.4 })
+                v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: unit * 2.8 }, h: .Fixed { pt: unit * 6.8 } })
+            }
+        }
     }
 }
 
@@ -653,7 +661,7 @@ fn sidebar(p: Palette, s: State, mut v: ui.View<Msg>) {
     let pad = ui.Insets { left: 12.0, top: 32.0, right: 12.0, bottom: 12.0 }
     v.col("side", ui.Box { style: st, w: .Fixed { pt: SIDEBAR_W - 1.0 }, h: .Fill, gap: 4.0, pad: pad }) { mut v =>
         v.row("app", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
-            mark(p, mut v, 24.0)
+            mark(mut v, 24.0)
             txt(mut v, "n", "AI Usage Tracker", section_font(), p.text)
         }
         divider(p, mut v, "under_app")
