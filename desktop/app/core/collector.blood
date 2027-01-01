@@ -8,6 +8,7 @@ pub enum Ready {
 pub struct Collector {
     registry: Registry
     logins: Map<str, Login>
+    people: Map<str, str>
     sessions: Map<str, Session>
     requests: Vec<Request>
     metrics_held: Vec<Metric>
@@ -35,6 +36,7 @@ pub fn Collector.new() -> Collector {
     Collector {
         registry: Registry.new(),
         logins: Map.new<str, Login>(),
+        people: Map.new<str, str>(),
         sessions: Map.new<str, Session>(),
         requests: [],
         metrics_held: [],
@@ -61,6 +63,10 @@ pub fn Collector.observe_login(mut c: Collector, tool: str, dir: str, account: O
     let _ = c.logins.insert(key.clone(), login)
 }
 
+pub fn Collector.observe_account(mut c: Collector, id: str, email: str) {
+    let _ = c.people.insert(id.clone(), email.clone())
+}
+
 pub fn Collector.observe_quota(mut c: Collector, tool: str, account: str, reading: QuotaReading, now: i64) {
     let .Some(registered) = c.registry.since(tool, account, now) else { return }
     if reading.at < registered {
@@ -78,14 +84,14 @@ pub fn Collector.observe_quota(mut c: Collector, tool: str, account: str, readin
 pub fn Collector.logs(mut c: Collector, tool: str, dir: str, body: str, now: i64) {
     let .Some(t) = tool_from(tool) else { return }
     let _ = c.seen_at.insert(profile_key(t, dir), now)
-    c.ingest(decode_logs(t, dir, body), now)
+    c.ingest(decode_logs(t, dir, body, c.people), now)
 }
 
 pub fn Collector.metrics(mut c: Collector, tool: str, dir: str, body: str, now: i64) {
     let .Some(t) = tool_from(tool) else { return }
     let _ = c.seen_at.insert(profile_key(t, dir), now)
     if t == Tool.ClaudeCode {
-        c.ingest(decode_metrics(dir, body), now)
+        c.ingest(decode_metrics(dir, body, c.people), now)
     }
 }
 

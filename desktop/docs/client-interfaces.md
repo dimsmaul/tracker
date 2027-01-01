@@ -5,7 +5,7 @@ Fixed boundaries between the four parts of `desktop/app/`, so they can be writte
 | Folder | Namespace | Contents | API doc written by its owner |
 |---|---|---|---|
 | `desktop/app/core/` | `tracker.core` | Decoding, filter, session tracking, masking, event IDs, queue and sent history. No network, no login files. | `client-core-api.md` |
-| `desktop/app/setup/` | `tracker.setup` | Tool and login detection, settings file, key storage, tool config changes, LaunchAgent | `client-setup-api.md` |
+| `desktop/app/setup/` | `tracker.setup` | Tool and login detection, settings file, key storage, tool config changes, LaunchAgent or systemd user service | `client-setup-api.md` |
 | `desktop/app/background/` | `tracker.background` | `main`, local HTTP server, config refresh, sending | none |
 | `desktop/app/desktop/` | `tracker.desktop` | `main`, window | none |
 
@@ -15,7 +15,7 @@ Background uses core and setup. Desktop uses setup and the local HTTP API, and n
 
 ## Files
 
-Folder: `$HOME/Library/Application Support/AI Usage Tracker/`, mode `0700`.
+Folder: `$HOME/Library/Application Support/AI Usage Tracker/` on macOS, `$HOME/.config/ai-usage-tracker/` on Linux, mode `0700`.
 
 - `settings.json`, mode `0600`, written by setup:
 
@@ -34,7 +34,7 @@ Folder: `$HOME/Library/Application Support/AI Usage Tracker/`, mode `0700`.
 - `backup/`, copies of tool configs from before Setup.
 - `bin/tracker-background`, copied there by Setup.
 
-`profiles` holds only profiles the employee consented to. The port and tokens are random and made by Setup. Accounts are never written here. The cloud key is only in the Keychain: service `ai-usage-tracker`, account `cloud-key`.
+`profiles` holds only profiles the employee consented to. The port and tokens are random and made by Setup. Accounts are never written here. On macOS the cloud key is only in the Keychain: service `ai-usage-tracker`, account `cloud-key`. On Linux it is only in the file `key` in the same folder, mode `0600`.
 
 ## Setup functions
 

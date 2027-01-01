@@ -168,3 +168,30 @@ test "event id matches shasum" {
     let id = event_id("claude_code", "ai@kantor.example", "1b47eb74-9139-4e05-95e0-1eb290fabd8f", "req_011Cia9d5sXrry2c8o5s1dFG")
     assert id == "be3401ccf6d594898bb31b3b934e6fda36c63988a718e34c7395f071b1d949c5"
 }
+
+fn desktop_logs(service: str, email: str) -> str {
+    "{\"resourceLogs\":[{\"resource\":{\"attributes\":[{\"key\":\"service.name\",\"value\":{\"stringValue\":\"${service}\"}}]},\"scopeLogs\":[{\"logRecords\":[{\"attributes\":[{\"key\":\"event.name\",\"value\":{\"stringValue\":\"api_request\"}},{\"key\":\"event.timestamp\",\"value\":{\"stringValue\":\"1970-01-01T00:01:40.000Z\"}},{\"key\":\"session.id\",\"value\":{\"stringValue\":\"s\"}},{\"key\":\"user.account_uuid\",\"value\":{\"stringValue\":\"id-1\"}},${email}{\"key\":\"model\",\"value\":{\"stringValue\":\"claude-x\"}},{\"key\":\"request_id\",\"value\":{\"stringValue\":\"r1\"}},{\"key\":\"duration_ms\",\"value\":{\"intValue\":900}}]}]}]}]}"
+}
+
+fn desktop_ready(service: str, email: str, owner: Option<str>) -> u64 {
+    let c = Collector.new()
+    let _ = c.registry.load(config("claude_code"), 0)
+    c.observe_login("claude_code", "p", .Some("orang@pribadi.example"), 0)
+    c.observe_login("claude_code", "p", .Some("orang@pribadi.example"), 200000)
+    if owner is .Some(name) {
+        c.observe_account("id-1", name)
+    }
+    c.logs("claude_code", "p", desktop_logs(service, email), 100000)
+    assert c.ready(104000).is_empty()
+    c.ready(200000).len()
+}
+
+test "the Claude desktop account comes from its account ID, not from the login file" {
+    let app = "claude-code-desktop"
+    assert desktop_ready(app, "", .Some("ai@kantor.example")) == 1
+    assert desktop_ready(app, "", .Some("orang@pribadi.example")) == 0
+    assert desktop_ready(app, "", .None) == 0
+    assert desktop_ready("claude-code", "", .Some("ai@kantor.example")) == 0
+    let email = "{\"key\":\"user.email\",\"value\":{\"stringValue\":\"orang@pribadi.example\"}},"
+    assert desktop_ready(app, email, .Some("ai@kantor.example")) == 0
+}

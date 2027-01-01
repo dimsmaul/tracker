@@ -20,6 +20,9 @@ pub fn decide(q: Request, started_at: Option<i64>, session_at: Option<i64>, regi
     if start < registered || now - q.at > 3600000 {
         return Verdict.Drop
     }
+    if q.hosted {
+        return if now < q.at + 5000 { Verdict.Hold } else { Verdict.Accept }
+    }
     if (login.current.clone() ?? "") != account {
         return Verdict.Drop
     }
@@ -43,6 +46,9 @@ pub fn decide_metric(m: Metric, registry: Registry, login: Login, now: i64) -> V
     let .Some(registered) = registry.since(m.tool.name(), account, now) else { return Verdict.Drop }
     if m.start < registered || now - m.end > 3600000 {
         return Verdict.Drop
+    }
+    if m.hosted {
+        return if now < m.end + 5000 { Verdict.Hold } else { Verdict.Accept }
     }
     if (login.current.clone() ?? "") != account {
         return Verdict.Drop

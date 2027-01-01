@@ -123,7 +123,8 @@ pub fn is_installed(s: State, t: tracker.setup.ToolLogin) -> bool {
 pub fn chosen_profiles(s: State) -> Vec<tracker.setup.ToolLogin> {
     let out: Vec<tracker.setup.ToolLogin> = []
     for t in s.tools {
-        if is_installed(s, t) || tool_match(t, s.accounts) == "Tracked" {
+        let wanted = is_installed(s, t) || tool_match(t, s.accounts) == "Tracked"
+        if wanted && !(out.any { o => o.tool == t.tool && o.dir == t.dir }) {
             out.push(t.clone())
         }
     }

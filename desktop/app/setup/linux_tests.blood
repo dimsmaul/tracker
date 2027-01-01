@@ -1,0 +1,52 @@
+namespace tracker.setup
+
+test "the systemd unit quotes the program path" {
+    let text = unit_text("/home/a b/100%/$$x/\"q\"/tracker-background")
+    assert text.contains("\nExecStart=\"/home/a b/100%%/$$$$x/\\\"q\\\"/tracker-background\"\n")
+    assert text.contains("\nRestart=always\n")
+    assert text.contains("\nWantedBy=default.target\n")
+}
+
+test "the key file is private and survives a round trip" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            assert make_parents(config_home())
+            provide { KeyFile } {
+                assert (try load_key()).ok().is_none()
+                save_key("first")?
+                save_key("cloud-secret")?
+                assert load_key()? == "cloud-secret"
+                assert mode_of(settings_dir()) == 448
+                assert mode_of(key_path()) == 384
+                delete_key()?
+                delete_key()?
+                assert !present(key_path())
+            }
+        }
+    }
+}
+
+test "install and uninstall work with the key file" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            provide { KeyFile, Launchd.Fake(home.clone(), true) } {
+                seed_profiles(home)?
+                let done = install("https://tracker.kantor.example", "cloud-secret", chosen(home))
+                assert done[0].ok
+                assert done[1].ok
+                assert load_key()? == "cloud-secret"
+                assert uninstall().len() == 0
+                assert !present(key_path())
+                assert !present(agent_path())
+            }
+        }
+    }
+}

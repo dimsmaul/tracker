@@ -25,6 +25,10 @@ fn observe(mut s: State, p: tracker.setup.Profile, login: tracker.setup.ToolLogi
 }
 
 fn observe_logins(state: std.sync.Shared<std.sync.Mutex<State>>, profiles: Vec<tracker.setup.Profile>) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let dirs = [p.dir.clone() for p in profiles if p.tool == "claude_code"]
+    for a in tracker.setup.claude_accounts(dirs) {
+        std.sync.Shared.with_mutex(state) { s => tracker.core.Collector.observe_account(mut s.core, a.id, a.email) }
+    }
     for p in profiles {
         let now = now_ms()
         let login = tracker.setup.read_login(p.tool, p.dir)
@@ -103,10 +107,18 @@ fn run(settings: tracker.setup.Settings, key: str) needs { sql.Db, std.sys.Env, 
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Process, std.sys.Stdio } {
-    provide { ui.desktop.KeychainSys } {
-        provide { tls.awslc.Sys } {
-            provide { ui.desktop.CredentialHost.Live, tls.awslc.Live, std.tasks.PoolTasks } {
-                start()
+    provide { tls.awslc.Sys } {
+        provide { tls.awslc.Live, std.tasks.PoolTasks } {
+            if std.os.target() is .Linux {
+                provide { tracker.setup.KeyFile } {
+                    start()
+                }
+            } else {
+                provide { ui.desktop.KeychainSys } {
+                    provide { ui.desktop.CredentialHost.Live } {
+                        start()
+                    }
+                }
             }
         }
     }

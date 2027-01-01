@@ -150,6 +150,14 @@ fn start(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Env, std.sys
 }
 
 fn system_dark() -> bool needs { std.sys.Process } {
+    if std.os.target() is .Linux {
+        let cmd = std.sys.command("/usr/bin/gsettings")
+        cmd.args.push("get")
+        cmd.args.push("org.gnome.desktop.interface")
+        cmd.args.push("color-scheme")
+        let out = std.sys.Process.run(cmd) catch { _ => return false }
+        return out.stdout.contains("prefer-dark")
+    }
     let cmd = std.sys.command("/usr/bin/defaults")
     cmd.args.push("read")
     cmd.args.push("-g")
@@ -168,7 +176,7 @@ fn run_effect(mut s: State, effect: Effect, jobs: std.sync.Channel<Job>) needs {
                 return
             }
             let .Some(key) = saved_key() else {
-                s.error = "The key cannot be read from Keychain."
+                s.error = "The saved key cannot be read."
                 return
             }
             s.url = settings.cloud_url.clone()
@@ -242,22 +250,32 @@ fn window(jobs: std.sync.Channel<Job>, results: std.sync.Channel<Outcome>) needs
     }
 }
 
+fn open() needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, tls.Tls, std.tasks.Tasks, ui.desktop.CredentialHost, tracker.setup.Launchd, ui.WindowHost } {
+    let jobs = std.sync.Channel.unbounded<Job>()
+    let results = std.sync.Channel.unbounded<Outcome>()
+    scope {
+        let worker = fork { work(jobs, results) }
+        window(jobs, results)
+        std.sync.Channel.close(jobs)
+        let _ = worker.join()
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move results)
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, std.sys.Dns } {
     provide { std.tasks.PoolTasks } {
         provide { tls.awslc.Sys } {
             provide { tls.awslc.Live, http.DnsLookup } {
-                provide { ui.desktop.KeychainSys } {
-                    provide { ui.desktop.CredentialHost.Live, tracker.setup.Launchd.Live, ui.WindowHost } {
-                        let jobs = std.sync.Channel.unbounded<Job>()
-                        let results = std.sync.Channel.unbounded<Outcome>()
-                        scope {
-                            let worker = fork { work(jobs, results) }
-                            window(jobs, results)
-                            std.sync.Channel.close(jobs)
-                            let _ = worker.join()
+                if std.os.target() is .Linux {
+                    provide { tracker.setup.KeyFile, tracker.setup.Systemd, ui.WindowHost } {
+                        open()
+                    }
+                } else {
+                    provide { ui.desktop.KeychainSys } {
+                        provide { ui.desktop.CredentialHost.Live, tracker.setup.Launchd.Live, ui.WindowHost } {
+                            open()
                         }
-                        std.sync.Channel.release(move jobs)
-                        std.sync.Channel.release(move results)
                     }
                 }
             }

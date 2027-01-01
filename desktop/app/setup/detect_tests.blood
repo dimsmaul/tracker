@@ -101,3 +101,32 @@ test "logged out, api key override and broken files give no account" {
         }
     }
 }
+
+test "scan shows the Claude desktop account next to the CLI account" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let home = tmp.path().clone()
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("HOME", home)
+            seed("${home}/.claude.json", r#"{"oauthAccount":{"emailAddress":"Orang@pribadi.example","accountUuid":"id-2"}}"#)?
+            seed("${home}/.claude/.claude.json", r#"{"oauthAccount":{"emailAddress":"dev@kantor.example","accountUuid":"id-1"}}"#)?
+            assert scan_tools().len() == 1
+
+            let config = "${config_home()}/Claude/config.json"
+            seed(config, r#"{"oauth:tokenCache":"secret","lastKnownAccountUuid":"id-2"}"#)?
+            let found = scan_tools()
+            assert found.len() == 2
+            assert !found[0].desktop
+            assert (found[0].account ?? "") == "dev@kantor.example"
+            assert found[1].desktop
+            assert (found[1].account ?? "") == "orang@pribadi.example"
+            assert found[1].dir == found[0].dir
+
+            seed(config, r#"{"lastKnownAccountUuid":"id-3"}"#)?
+            let unnamed = scan_tools()
+            assert unnamed[1].state == "unknown"
+            assert unnamed[1].account.is_none()
+        }
+    }
+}

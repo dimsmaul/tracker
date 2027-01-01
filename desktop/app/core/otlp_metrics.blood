@@ -1,6 +1,6 @@
 namespace tracker.core
 
-pub fn decode_metrics(profile: str, body: str) -> Vec<Record> {
+pub fn decode_metrics(profile: str, body: str, people: Map<str, str>) -> Vec<Record> {
     let out = Vec.new<Record>()
     let root = std.json.Value.parse(body) catch { _ => return out }
     let .Some(resources) = root.get_view("resourceMetrics") else { return out }
@@ -22,7 +22,7 @@ pub fn decode_metrics(profile: str, body: str) -> Vec<Record> {
                 let .Some(points) = sum.get_view("dataPoints") else { continue }
                 for n in 0..points.len() {
                     let .Some(point) = points.at_view(n) else { continue }
-                    let .Some(found) = metric_point(profile, version, name, point) else { continue }
+                    let .Some(found) = metric_point(profile, version, name, point, resource, people) else { continue }
                     out.push(.Point(found.clone()))
                 }
             }
@@ -31,7 +31,7 @@ pub fn decode_metrics(profile: str, body: str) -> Vec<Record> {
     out
 }
 
-fn metric_point(profile: str, version: Option<str>, name: str, point: std.json.Value) -> Option<Metric> {
+fn metric_point(profile: str, version: Option<str>, name: str, point: std.json.Value, resource: std.json.Value, people: Map<str, str>) -> Option<Metric> {
     let attrs = attributes(point)
     let kind = activity_name(name, text_of(attrs, "type") ?? "")?
     let value = point_value(point)?
@@ -41,6 +41,7 @@ fn metric_point(profile: str, version: Option<str>, name: str, point: std.json.V
     let session = text_of(attrs, "session.id")?
     let start = nanos_ms(point, "startTimeUnixNano")?
     let end = nanos_ms(point, "timeUnixNano")?
+    let hosted = hosted_account(resource, attrs, people)
     .Some(Metric {
         tool: .ClaudeCode,
         profile: profile.clone(),
@@ -49,8 +50,9 @@ fn metric_point(profile: str, version: Option<str>, name: str, point: std.json.V
         value: value,
         start: start,
         end: end,
-        account: account_of(attrs),
+        account: if hosted.is_some() { hosted.clone() } else { account_of(attrs) },
         tool_version: version.clone(),
+        hosted: hosted.is_some(),
     })
 }
 

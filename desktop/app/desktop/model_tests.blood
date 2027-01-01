@@ -95,3 +95,15 @@ test "sent pages append and errors clear the list" {
     apply(mut s, .Sent { body: "", error: .Some(.Unreachable), more: false })
     assert s.rows.is_empty()
 }
+
+test "two Claude logins in one folder are set up once" {
+    let s = State {}
+    s.accounts.push(Account { tool: "claude_code", account: "ai@kantor.example" })
+    s.tools.push(login("claude_code", "/c", "orang@pribadi.example"))
+    let app = login("claude_code", "/c", "ai@kantor.example")
+    app.desktop = true
+    s.tools.push(app)
+    assert chosen_profiles(s).len() == 1
+    s.installed.push(profile_key("claude_code", "/c"))
+    assert chosen_profiles(s).len() == 1
+}

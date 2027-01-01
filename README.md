@@ -1,3 +1,5 @@
+<img src="desktop/icon/icon.svg" alt="AI Usage Tracker logo" width="96">
+
 # AI Usage Tracker
 
 Records how a team uses its registered Claude Code and Codex accounts: tokens, estimated cost, quota, sessions and projects, per person and per account.
@@ -40,7 +42,8 @@ flowchart LR
 |---|---|
 | Cloud image, amd64 and arm64 | Built on release |
 | macOS 15+, Apple Silicon | Supported |
-| Windows x86-64 | Experimental. The code compiles, but setup, autostart and key storage exist only for macOS, so the app cannot track yet |
+| Linux x86-64, Ubuntu 24.04+ or another distribution with `.deb` packages, glibc 2.39+ and systemd | Supported. Needs a Vulkan driver. The key is kept in a file only the user can read, not in a system keyring |
+| Windows x86-64 | Experimental. The code compiles, but setup, autostart and key storage exist only for macOS and Linux, so the app cannot track yet |
 | Android | No app yet. The release job skips it until `android/build.sh` exists |
 
 ## Run the Cloud
@@ -76,10 +79,11 @@ Tables are created on first start. Set `TRUST_PROXY=1` only behind a proxy that 
 
 1. In the admin site, register the account's email under **AI accounts**.
 2. Under **People & laptops**, add the person and create a key for the laptop. The key is shown once.
-3. On the laptop, download the macOS `.dmg` from [Releases](https://github.com/dimsmaul/tracker/releases), open it and drag the app to Applications.
-4. The app is not notarized by Apple. If macOS blocks it, allow it in System Settings, Privacy & Security.
-5. Open the app, enter the server address and the key, and turn on tracking.
-6. Restart open Claude Code and Codex sessions. Sessions that were already running are not recorded.
+3. On the laptop, download the app from [Releases](https://github.com/dimsmaul/tracker/releases) and install it:
+   - macOS: open the `.dmg` and drag the app to Applications. The app is not notarized by Apple. If macOS blocks it, allow it in System Settings, Privacy & Security.
+   - Linux: in the download folder, run `sudo apt install ./ai-usage-tracker-*-linux-amd64.deb`.
+4. Open the app, enter the server address and the key, and turn on tracking.
+5. Restart open Claude Code and Codex sessions. Sessions that were already running are not recorded.
 
 ## Development
 
@@ -90,10 +94,11 @@ Tables are created on first start. Set `TRUST_PROXY=1` only behind a proxy that 
 | Admin site checks | `npm run lint`, `npm run fm:check`, `npm test`, `npm run build` | `cloud/web` |
 | Desktop tests | `scripts/build.sh desktop blood test` | repository root |
 | macOS app | `desktop/package.sh` | repository root |
+| Linux package, on Linux | `desktop/package-linux.sh "$PWD/tracker.deb"` | repository root |
 
 The admin site needs Node 22.12 or newer. Its dev server runs on port 8081 and sends `/api` to `http://127.0.0.1:8090`, so start the Cloud server with `BIND_ADDR=127.0.0.1:8090` and `COOKIE_INSECURE=1`.
 
-Desktop builds need macOS on Apple Silicon and Blood 0.0.29 in `.toolchain/`. Use Blood's [`install.sh`](https://github.com/anomalyco/blood/blob/v0.0.29/tools/install/install.sh):
+Desktop builds need Blood 0.0.29 in `.toolchain/`. `scripts/build.sh` and `desktop/package.sh` run only on macOS with Apple Silicon. The Linux build needs Clang 19 and the libraries listed in the `linux` job of the [release workflow](.github/workflows/release.yml). Use Blood's [`install.sh`](https://github.com/anomalyco/blood/blob/v0.0.29/tools/install/install.sh):
 
 ```sh
 sh install.sh --version 0.0.29 --root "$PWD/.toolchain"

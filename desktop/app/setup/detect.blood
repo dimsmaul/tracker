@@ -7,6 +7,12 @@ pub struct ToolLogin {
     pub state: str
     pub account: Option<str>
     pub quota: Option<tracker.core.QuotaReading> = .None
+    pub desktop: bool = false
+}
+
+pub struct ClaudeAccount {
+    pub id: str
+    pub email: str
 }
 
 priv fn home() -> str needs { std.sys.Env } {
@@ -153,6 +159,56 @@ priv fn claude_login(dir: str) -> ToolLogin needs { std.sys.Env, std.sys.Fs } {
     }
 }
 
+priv fn claude_account(bytes: [u8]) -> Option<ClaudeAccount> fails { std.json.Bad } {
+    let .Some(raw) = claude_email(bytes)? else { return .None }
+    let .Some(account) = std.json.Cursor.new(bytes).get_field("oauthAccount")? else { return .None }
+    let .Some(id) = account.opt_str("accountUuid")? else { return .None }
+    let .Some(email) = named("claude_code", "", raw).account else { return .None }
+    .Some(ClaudeAccount { id: id, email: email.clone() })
+}
+
+pub fn claude_accounts(dirs: Vec<str>) -> Vec<ClaudeAccount> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<ClaudeAccount> = []
+    let folders: Vec<str> = [home()]
+    for dir in dirs {
+        folders.push(dir.clone())
+    }
+    for folder in folders {
+        let file = "${folder}/.claude.json"
+        if !present(file) {
+            continue
+        }
+        let .Some(bytes) = read_bytes(file) else { continue }
+        let found = claude_account(bytes) catch { _ => .None }
+        if found is .Some(a) {
+            out.push(a.clone())
+        }
+    }
+    out
+}
+
+priv fn desktop_account_id(bytes: [u8]) -> Option<str> fails { std.json.Bad } {
+    std.json.Cursor.new(bytes).opt_str("lastKnownAccountUuid")?
+}
+
+priv fn desktop_login(dirs: Vec<str>) -> Option<ToolLogin> needs { std.sys.Env, std.sys.Fs } {
+    let file = "${config_home()}/Claude/config.json"
+    if !present(file) {
+        return .None
+    }
+    let bytes = read_bytes(file)?
+    let id = desktop_account_id(bytes) catch { _ => .None }
+    let wanted = id?
+    let login = login_of("claude_code", "${home()}/.claude", "unknown", .None)
+    for a in claude_accounts(dirs) {
+        if a.id == wanted {
+            login = named("claude_code", login.dir, a.email)
+        }
+    }
+    login.desktop = true
+    .Some(login)
+}
+
 priv fn codex_uses_keyring(dir: str) -> bool needs { std.sys.Fs } {
     let .Some(text) = read_config("${dir}/config.toml") else { return false }
     for line in std.text.split(text, "\n") {
@@ -259,6 +315,9 @@ pub fn scan_tools() -> Vec<ToolLogin> needs { std.sys.Env, std.sys.Fs } {
         if present(dir) || (dir == "${home()}/.claude" && present("${home()}/.claude.json")) {
             out.push(claude_login(dir))
         }
+    }
+    if desktop_login(claude) is .Some(login) {
+        out.push(login.clone())
     }
     for dir in profile_dirs(".codex", "CODEX_HOME") {
         if present(dir) {

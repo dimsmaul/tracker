@@ -50,6 +50,7 @@ pub struct Request {
     reasoning_effort: Option<str> = .None
     service_tier: Option<str> = .None
     query_source: Option<str> = .None
+    hosted: bool = false
 }
 
 pub struct Prompt {
@@ -90,6 +91,7 @@ pub struct Metric {
     end: i64
     account: Option<str> = .None
     tool_version: Option<str> = .None
+    hosted: bool = false
 }
 
 pub enum Record {

@@ -1,11 +1,11 @@
 namespace tracker.core
 
-pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>) -> Option<Record> {
+pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>, hosted: Option<str>) -> Option<Record> {
     let name = text_of(attrs, "event.name")?
     let session = text_of(attrs, "session.id")?
     let stamp = text_of(attrs, "event.timestamp")?
     let at = parse_ms(stamp)?
-    let account = account_of(attrs)
+    let account = if hosted.is_some() { hosted.clone() } else { account_of(attrs) }
     if name == "user_prompt" {
         return .Some(.Ask(Prompt {
             tool: .ClaudeCode,
@@ -60,6 +60,7 @@ pub fn claude_record(profile: str, version: Option<str>, attrs: Map<str, str>) -
         reasoning_effort: text_of(attrs, "effort"),
         service_tier: text_of(attrs, "speed"),
         query_source: text_of(attrs, "query_source"),
+        hosted: hosted.is_some(),
     }))
 }
 

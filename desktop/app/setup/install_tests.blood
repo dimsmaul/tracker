@@ -54,7 +54,7 @@ test "install twice is stable and uninstall restores the originals" {
                 assert mode_of(settings_dir()) == 448
                 assert mode_of("${settings_dir()}/settings.json") == 384
                 assert !text_of("${settings_dir()}/settings.json").contains("cloud-secret")
-                assert !text_of(plist_path()).contains("cloud-secret")
+                assert !text_of(agent_path()).contains("cloud-secret")
 
                 let claude = text_of("${home}/.claude/settings.json")
                 let codex = text_of("${home}/.codex/config.toml")
@@ -78,7 +78,7 @@ test "install twice is stable and uninstall restores the originals" {
                 assert text_of("${home}/.claude/settings.json") == CLAUDE_ORIGINAL
                 assert text_of("${home}/.codex/config.toml") == CODEX_ORIGINAL
                 assert !present("${settings_dir()}/settings.json")
-                assert !present(plist_path())
+                assert !present(agent_path())
                 assert ui.desktop.MemoryCredentialCtrl.count() == 0
             }
         }
@@ -155,7 +155,7 @@ test "a failed agent start undoes the whole install" {
                 assert text_of("${home}/.codex/config.toml") == CODEX_ORIGINAL
                 assert !present("${settings_dir()}/settings.json")
                 assert !present("${settings_dir()}/bin/tracker-background")
-                assert !present(plist_path())
+                assert !present(agent_path())
                 assert ui.desktop.MemoryCredentialCtrl.count() == 0
             }
         }

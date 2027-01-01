@@ -1,0 +1,66 @@
+namespace tracker.setup
+
+const SYSTEMCTL: str = "/usr/bin/systemctl"
+const UNIT: str = "${AGENT_LABEL}.service"
+
+priv fn unit_quote(text: str) -> str {
+    let plain = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("$$", "$$$$")
+    "\"${plain}\""
+}
+
+priv fn unit_text(program: str) -> str {
+    let unit = "[Unit]\nDescription=AI Usage Tracker\nStartLimitIntervalSec=0\n\n"
+    let run = "[Service]\nExecStart=${unit_quote(program)}\nRestart=always\nRestartSec=10\n\n"
+    "${unit}${run}[Install]\nWantedBy=default.target\n"
+}
+
+pub layer Systemd: Launchd needs { std.sys.Process } {
+    fn binary() -> str {
+        sibling_binary()
+    }
+
+    fn start(plist: str) -> bool {
+        run_tool(SYSTEMCTL, ["--user", "daemon-reload"]).is_some()
+            && run_tool(SYSTEMCTL, ["--user", "enable", plist.clone()]).is_some()
+            && run_tool(SYSTEMCTL, ["--user", "restart", UNIT]).is_some()
+    }
+
+    fn stop() -> bool {
+        let _ = run_tool(SYSTEMCTL, ["--user", "disable", "--now", UNIT])
+        run_tool(SYSTEMCTL, ["--user", "is-active", UNIT]).is_none()
+    }
+}
+
+priv fn key_path() -> str needs { std.sys.Env } {
+    "${settings_dir()}/key"
+}
+
+pub layer KeyFile: ui.desktop.CredentialHost needs { std.sys.Env, std.sys.Fs, std.sys.Random } {
+    fn get(service_name: str, account: str) -> Vec<u8> fails { ui.desktop.CredentialError } {
+        ui.desktop.validate_credential_key(service_name, account)?
+        if !present(key_path()) {
+            fail .NotFound
+        }
+        let .Some(secret) = read_bytes(key_path()) else { fail .AccessDenied }
+        secret
+    }
+
+    fn set(service_name: str, account: str, secret: [u8]) fails { ui.desktop.CredentialError } {
+        ui.desktop.validate_credential_key(service_name, account)?
+        ui.desktop.validate_credential_secret(secret)?
+        if !private_dir(settings_dir()) || !put(key_path(), secret, 384) {
+            fail .Failed
+        }
+    }
+
+    fn delete(service_name: str, account: str) fails { ui.desktop.CredentialError } {
+        ui.desktop.validate_credential_key(service_name, account)?
+        if !present(key_path()) {
+            fail .NotFound
+        }
+        remove_quiet(key_path())
+        if present(key_path()) {
+            fail .Failed
+        }
+    }
+}

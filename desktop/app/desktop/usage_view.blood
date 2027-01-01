@@ -130,7 +130,7 @@ fn empty_chart(p: Palette, mut v: ui.View<Msg>, height: f32, width: f32) {
     v.col("chart", ui.Box { style: st, h: .Fixed { pt: height }, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         chart_head(p, mut v, false)
         v.col("empty", ui.Box { h: .Fill, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
-            v.system_symbol("icon", "chart.bar", 32.0, 24.0, 1u8, .Color { color: rgb(p.muted) })
+            v.system_symbol("icon", icon_name("chart.bar"), 32.0, 24.0, 1u8, .Color { color: rgb(p.muted) })
             centered(mut v, "h", "No usage in the last 7 days", section_font(), p.text)
             v.col("next", ui.Box { w: .Fixed { pt: std.num.min<f32>(width - 64.0, 400.0) } }) { mut v =>
                 centered(mut v, "d", "Restart any open Claude Code or Codex session, then use it. Usage appears here.", body_font(), p.muted)

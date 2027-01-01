@@ -27,6 +27,7 @@ pub fn Collector.tick(mut c: Collector, now: i64) needs { std.sys.Fs, sql.Db } f
 
 - `load_config`: `body` is the raw `200` body of `/v1/config`. `false` means malformed and nothing changed. On `true` it also deletes queue and history of accounts no longer active.
 - `observe_login`: pass `account` only when `ToolLogin.state == "logged_in"`, else `.None`. Call every 2 s for every profile in settings.
+- `observe_account(id, email)`: call for every entry of `claude_accounts`. Telemetry from the Claude desktop app (`service.name` is `claude-code-desktop`) has no email, only `user.account_uuid`. Its account is looked up here and is not compared with the login file, because the app signs in separately. An unknown ID is dropped.
 - `observe_quota`: pass `ToolLogin.quota` of the signed in account. Unregistered accounts, readings from before registration and repeated readings are ignored. Codex quota needs no call, it comes from the session file.
 - `logs` / `metrics`: feed the raw OTLP JSON. In memory only, never fails. `metrics` ignores Codex.
 - `tick`: decides held items, reads session files, stores accepted events, purges rows older than 7 days.

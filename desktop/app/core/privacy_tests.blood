@@ -429,9 +429,9 @@ test "store: existing folder and database are tightened, deleted rows leave no b
 
 test "metrics, malformed input and purge" {
     let metrics = provide { std.sys.SystemFs } { fixture("claude_code/metrics.json")? }
-    assert decode_logs(.ClaudeCode, "p", "{not json").is_empty()
-    assert decode_logs(.Codex, "p", r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[1,{"attributes":7}]}]}]}"#).is_empty()
-    assert !decode_metrics("p", metrics).is_empty()
+    assert decode_logs(.ClaudeCode, "p", "{not json", Map.new<str, str>()).is_empty()
+    assert decode_logs(.Codex, "p", r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[1,{"attributes":7}]}]}]}"#, Map.new<str, str>()).is_empty()
+    assert !decode_metrics("p", metrics, Map.new<str, str>()).is_empty()
     provide { std.sys.MemFs } {
         provide { std.sys.Clock.Test, std.sys.Random.Fixed, sql.sqlite.Memory } {
             let c = tracker_for("claude_code", "/p", "ai@kantor.example")?

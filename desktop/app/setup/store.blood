@@ -18,8 +18,17 @@ pub struct Settings {
     pub profiles: Vec<Profile>
 }
 
+priv fn on_linux() -> bool {
+    std.os.target() is .Linux
+}
+
+priv fn config_home() -> str needs { std.sys.Env } {
+    if on_linux() { "${home()}/.config" } else { "${home()}/Library/Application Support" }
+}
+
 pub fn settings_dir() -> str needs { std.sys.Env } {
-    "${home()}/Library/Application Support/AI Usage Tracker"
+    let name = if on_linux() { "ai-usage-tracker" } else { "AI Usage Tracker" }
+    "${config_home()}/${name}"
 }
 
 priv fn settings_path() -> str needs { std.sys.Env } {
@@ -95,7 +104,7 @@ pub fn load_settings() -> Settings needs { std.sys.Env, std.sys.Fs } fails { std
 
 pub fn save_settings(s: Settings) needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     let dir = settings_dir()
-    std.sys.Fs.make_dir_all("${home()}/Library/Application Support")?
+    std.sys.Fs.make_dir_all(config_home())?
     if !private_dir(dir) {
         fail std.sys.IoError { kind: .Denied, path: dir.clone() }
     }

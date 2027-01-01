@@ -39,16 +39,20 @@ priv fn gui_domain() -> Option<str> needs { std.sys.Process } {
     .Some("gui/${uid.trim()}")
 }
 
+priv fn sibling_binary() -> str needs { std.sys.Process } {
+    let found = try std.sys.Process.self_path()
+    match found {
+        .Ok(path) => {
+            let folder = std.path.parent(path) ?? "."
+            "${folder}/tracker-background"
+        }
+        .Err(_) => ""
+    }
+}
+
 pub layer Launchd.Live: Launchd needs { std.sys.Process, std.sys.Clock } {
     fn binary() -> str {
-        let found = try std.sys.Process.self_path()
-        match found {
-            .Ok(path) => {
-                let folder = std.path.parent(path) ?? "."
-                "${folder}/tracker-background"
-            }
-            .Err(_) => ""
-        }
+        sibling_binary()
     }
 
     fn start(plist: str) -> bool {
@@ -115,8 +119,12 @@ priv fn config_path(tool: str, dir: str) -> str needs { std.sys.Fs } {
     std.sys.Fs.resolve(path) ?? path.clone()
 }
 
-priv fn plist_path() -> str needs { std.sys.Env } {
-    "${home()}/Library/LaunchAgents/${AGENT_LABEL}.plist"
+priv fn agent_path() -> str needs { std.sys.Env } {
+    if on_linux() {
+        "${home()}/.config/systemd/user/${AGENT_LABEL}.service"
+    } else {
+        "${home()}/Library/LaunchAgents/${AGENT_LABEL}.plist"
+    }
 }
 
 priv fn xml(text: str) -> str {
@@ -287,16 +295,16 @@ priv fn new_port() -> u16 needs { std.sys.Random } fails { std.os.Errno } {
 
 priv fn apply(settings: Settings, key: str, changes: Vec<Change>, program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random, ui.desktop.CredentialHost } {
     let folder = settings_dir()
-    if !make_parents("${home()}/Library/Application Support") || !private_dir(folder) {
+    if !make_parents(config_home()) || !private_dir(folder) {
         return .Some("cannot create the settings folder with mode 0700")
     }
-    if !private_dir("${folder}/bin") || !make_parents("${home()}/Library/LaunchAgents") {
+    if !private_dir("${folder}/bin") || !make_parents(std.path.parent(agent_path()) ?? "/") {
         return .Some("cannot create folders")
     }
     try {
         save_key(key)?
     } catch {
-        _ => return .Some("cannot store the key in Keychain")
+        _ => return .Some("cannot store the key")
     }
     try {
         save_settings(settings)?
@@ -318,9 +326,10 @@ priv fn apply(settings: Settings, key: str, changes: Vec<Change>, program: str) 
             }
         }
     }
-    let agent = plist_text("${folder}/bin/tracker-background")
-    if !put(plist_path(), std.bytes.of_str(agent), 420) {
-        return .Some("cannot write the LaunchAgent")
+    let binary_path = "${folder}/bin/tracker-background"
+    let agent = if on_linux() { unit_text(binary_path) } else { plist_text(binary_path) }
+    if !put(agent_path(), std.bytes.of_str(agent), 420) {
+        return .Some("cannot write the background service")
     }
     .None
 }
@@ -392,7 +401,7 @@ pub fn install(cloud_url: str, key: str, profiles: Vec<ToolLogin>) -> Vec<Instal
     let program = Launchd.binary()
     let settings_file = snapshot(settings_path())
     let binary_file = snapshot("${settings_dir()}/bin/tracker-background")
-    let agent_file = snapshot(plist_path())
+    let agent_file = snapshot(agent_path())
     let .Some(settings_before) = settings_file else { return refuse_all(profiles, "cannot read existing files") }
     let .Some(binary_before) = binary_file else { return refuse_all(profiles, "cannot read existing files") }
     let .Some(agent_before) = agent_file else { return refuse_all(profiles, "cannot read existing files") }
@@ -402,8 +411,8 @@ pub fn install(cloud_url: str, key: str, profiles: Vec<ToolLogin>) -> Vec<Instal
     let started = false
     if failure.is_none() {
         started = true
-        if !Launchd.start(plist_path()) {
-            failure = .Some("cannot start the LaunchAgent")
+        if !Launchd.start(agent_path()) {
+            failure = .Some("cannot start the background service")
         }
     }
     let .Some(message) = failure else { return results }
@@ -433,7 +442,7 @@ pub fn install(cloud_url: str, key: str, profiles: Vec<ToolLogin>) -> Vec<Instal
         }
     }
     if started && agent_before.before.is_some() {
-        clean = Launchd.start(plist_path()) && clean
+        clean = Launchd.start(agent_path()) && clean
     }
     let note = if clean { message.clone() } else { "${message}; undo was incomplete" }
     let out: Vec<InstallResult> = []
@@ -447,12 +456,12 @@ pub fn install(cloud_url: str, key: str, profiles: Vec<ToolLogin>) -> Vec<Instal
 pub fn uninstall() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random, ui.desktop.CredentialHost, Launchd } {
     let failures: Vec<str> = []
     if !Launchd.stop() {
-        failures.push("cannot stop the LaunchAgent")
+        failures.push("cannot stop the background service")
     }
-    let agent = plist_path()
+    let agent = agent_path()
     remove_quiet(agent)
     if present(agent) {
-        failures.push("cannot remove the LaunchAgent file")
+        failures.push("cannot remove the background service file")
     }
     let file = settings_path()
     if present(file) {
@@ -473,7 +482,7 @@ pub fn uninstall() -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Random, 
     try {
         delete_key()?
     } catch {
-        _ => failures.push("cannot delete the key from Keychain")
+        _ => failures.push("cannot delete the key")
     }
     remove_quiet(file)
     if present(file) {

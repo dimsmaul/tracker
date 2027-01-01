@@ -429,7 +429,7 @@ fn tool_info(p: Palette, mut v: ui.View<Msg>, t: tracker.setup.ToolLogin, width:
     let shown = fit(mut v, account, body_font(), width)
     body(p, mut v, "a", shown)
     if t.tool == "claude_code" {
-        caption(p, mut v, "where", "Terminal, VS Code and desktop app")
+        caption(p, mut v, "where", if t.desktop { "Claude desktop app" } else { "Terminal and VS Code" })
     }
 }
 
@@ -590,6 +590,18 @@ fn mark(mut v: ui.View<Msg>, size: f32) {
     }
 }
 
+fn icon_name(name: str) -> str {
+    if !(std.os.target() is .Linux) {
+        return name.clone()
+    }
+    match name {
+        "chart.bar" => "▥"
+        "list.bullet" => "☰"
+        "wrench.and.screwdriver" => "⚒"
+        _ => name.clone()
+    }
+}
+
 fn nav_item(p: Palette, mut v: ui.View<Msg>, key: str, icon: str, label: str, selected: bool, move msg: Msg) {
     v.stack(key, ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
         let st = v.style(ui.Style {
@@ -605,7 +617,7 @@ fn nav_item(p: Palette, mut v: ui.View<Msg>, key: str, icon: str, label: str, se
         let inset = v.style(ui.Style { pad: ui.Insets { left: 12.0, top: 0.0, right: 0.0, bottom: 0.0 } })
         v.row("icon", ui.Box { h: .Fill, align: .Center, style: inset }) { mut v =>
             v.decorative()
-            v.system_symbol("i", icon, 16.0, 13.0, 1u8, .Color { color: rgb(if selected { p.accent } else { p.muted }) })
+            v.system_symbol("i", icon_name(icon), 16.0, 13.0, 1u8, .Color { color: rgb(if selected { p.accent } else { p.muted }) })
         }
     }
 }
